@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>OVERRIDE: WITCHES</title>
+  <link rel="icon" href="data:,">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@700;900&family=Zen+Kaku+Gothic+New:wght@700;900&display=swap" rel="stylesheet">
+  <style>
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+    }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background-color: #000000;
+    }
+    canvas {
+      display: block;
+      width: 100vw;
+      height: 100vh;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="titleCanvas"></canvas>
+
+  <script>
+    const canvas = document.getElementById("titleCanvas");
+    const ctx = canvas.getContext("2d");
+
+    const BG_SRC = "bagutitle.jpeg";
+    const GEO_FONT = '"Zen Kaku Gothic New", "Orbitron", "Hiragino Kaku Gothic ProN", sans-serif';
+
+    const ERROR_LOG_TEMPLATES = [
+      "ERR_OVERRIDE_0x666 : MEMORY_CORRUPTION AT 0x00FF8A",
+      "FATAL: SAVE_STATE_INTEGRITY_FAILED [STAGE_6]",
+      "EXCEPTION: REALITY_ANCHOR_LOST (PLAYER_HP == 0)",
+      "PANIC: KERNEL_PARADOX // SAKUGO_OVERFLOW",
+      "WARN: UNHANDLED_ENTITY_REJECTION @ bagu.png",
+      "ERR_0xDEAD: POINTER_DESYNC in stage6_4.js",
+      "CRITICAL: WORLD_FLAG_RESET_QUEUE_TRIGGERED",
+      "SEGMENTATION_FAULT: WITCH_OVERRIDE_EXCEPTION",
+      "SYS_HALT: CANNOT_RECOVER_TIMELINE_NODE_06",
+      "ERROR: CHECKSUM_MISMATCH [0xFF-ERR-06]"
+    ];
+
+    const bgImg = new Image();
+    bgImg.src = BG_SRC;
+    let isBgLoaded = false;
+    bgImg.onload = () => { isBgLoaded = true; };
+
+    let phase = "title"; // "title" -> "flood" -> "message" -> "closing"
+    let phaseTimer = 0;
+    let logSpawnTimer = 0;
+    let logs = [];
+    let glitchTickTimer = 0;
+    let jitterX = 0;
+    let jitterY = 0;
+    let sliceSeed = 0;
+    let lastTime = performance.now();
+
+    function setGeoFont(sizePx, weight = 900) {
+      ctx.font = `${weight} ${sizePx}px ${GEO_FONT}`;
+      if ("letterSpacing" in ctx) ctx.letterSpacing = "0.06em";
+    }
+
+    function resize() {
+      canvas.width = window.innerWidth;
+      canvas.height = window.innerHeight;
+    }
+    window.addEventListener("resize", resize);
+    resize();
+
+    function closeBrowserWindow() {
+      try { window.open("", "_self"); } catch (_err) {}
+      try { window.close(); } catch (_err) {}
+      try { location.replace("about:blank"); } catch (_err) {}
+    }
+
+    document.addEventListener("keydown", (e) => {
+      if (e.code === "Enter" || e.code === "NumpadEnter") {
+        e.preventDefault();
+        if (phase === "title") {
+          phase = "flood";
+          phaseTimer = 2.2;
+          logSpawnTimer = 0;
+          logs = [];
+        }
+      }
+    });
+
+    function drawGlitchTextLine(text, cx, cy, sizePx, shiftX, shiftY) {
+      ctx.save();
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      setGeoFont(sizePx, 900);
+
+      ctx.fillStyle = "rgba(255, 0, 90, 0.85)";
+      ctx.fillText(text, cx - 5 + shiftX, cy + shiftY);
+      ctx.fillStyle = "rgba(0, 255, 255, 0.85)";
+      ctx.fillText(text, cx + 5 - shiftX, cy - shiftY);
+
+      ctx.fillStyle = "#ffffff";
+      ctx.fillText(text, cx + shiftX * 0.35, cy);
+
+      const sliceCount = 7;
+      const bandH = Math.max(4, Math.floor(sizePx / 6));
+      for (let i = 0; i < sliceCount; i++) {
+        const sy = cy - sizePx * 0.65 + ((i * 19 + sliceSeed * 100) % (sizePx * 1.3));
+        const dx = Math.sin(i * 13.7 + sliceSeed * 40) * 26;
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(0, sy, canvas.width, bandH);
+        ctx.clip();
+        ctx.fillStyle = i % 2 === 0 ? "#ff2a5f" : "#ffffff";
+        ctx.fillText(text, cx + dx, cy);
+        ctx.restore();
+      }
+      ctx.restore();
+    }
+
+    function update(dt) {
+      glitchTickTimer -= dt;
+      if (glitchTickTimer <= 0) {
+        glitchTickTimer = 0.055;
+        jitterX = (Math.random() - 0.5) * 26;
+        jitterY = (Math.random() - 0.5) * 12;
+        sliceSeed = Math.random();
+      }
+
+      if (phase === "flood") {
+        phaseTimer -= dt;
+        logSpawnTimer -= dt;
+        while (logSpawnTimer <= 0) {
+          logSpawnTimer = 0.045;
+          const tpl = ERROR_LOG_TEMPLATES[Math.floor(Math.random() * ERROR_LOG_TEMPLATES.length)];
+          const addr = "0x" + Math.floor(Math.random() * 0xfffff).toString(16).toUpperCase().padStart(5, "0");
+          logs.push({
+            text: `[${addr}] ${tpl}`,
+            x: Math.random() * Math.max(40, canvas.width - 420),
+            y: Math.random() * Math.max(30, canvas.height - 24),
+            color: Math.random() < 0.72 ? "#ff2a5f" : (Math.random() < 0.5 ? "#00f5d4" : "#ffffff"),
+            size: 14 + Math.floor(Math.random() * 10)
+          });
+          if (logs.length > 160) logs.shift();
+        }
+        if (phaseTimer <= 0) {
+          phase = "message";
+          phaseTimer = 2.6;
+        }
+      } else if (phase === "message") {
+        phaseTimer -= dt;
+        if (phaseTimer <= 0) {
+          phase = "closing";
+          closeBrowserWindow();
+        }
+      }
+    }
+
+    function draw() {
+      const w = canvas.width;
+      const h = canvas.height;
+
+      ctx.fillStyle = "#000000";
+      ctx.fillRect(0, 0, w, h);
+
+      if (phase === "title") {
+        if (isBgLoaded && bgImg.naturalWidth > 0) {
+          const scale = Math.max(w / bgImg.naturalWidth, h / bgImg.naturalHeight);
+          const dw = bgImg.naturalWidth * scale;
+          const dh = bgImg.naturalHeight * scale;
+          ctx.drawImage(bgImg, (w - dw) / 2, (h - dh) / 2, dw, dh);
+        }
+        ctx.fillStyle = "rgba(0, 0, 0, 0.45)";
+        ctx.fillRect(0, 0, w, h);
+
+        const titleSize = Math.max(34, Math.min(88, w * 0.068));
+        drawGlitchTextLine("OVERRIDE: WITCHES", w / 2, h * 0.44, titleSize, jitterX, jitterY);
+        drawGlitchTextLine("Enterキーでスタート", w / 2, h * 0.66, Math.max(20, Math.min(34, w * 0.028)), jitterX * 0.6, jitterY * 0.5);
+        return;
+      }
+
+      if (phase === "flood") {
+        for (const log of logs) {
+          ctx.fillStyle = log.color;
+          ctx.font = `700 ${log.size}px "Orbitron", monospace`;
+          ctx.textAlign = "left";
+          ctx.textBaseline = "top";
+          ctx.fillText(log.text, log.x, log.y);
+        }
+        for (let i = 0; i < 16; i++) {
+          const bw = 50 + Math.random() * 240;
+          const bh = 4 + Math.random() * 14;
+          const bx = Math.random() * w;
+          const by = Math.random() * h;
+          ctx.fillStyle = i % 2 === 0 ? "rgba(255, 0, 90, 0.45)" : "rgba(0, 255, 255, 0.35)";
+          ctx.fillRect(bx, by, bw, bh);
+        }
+        return;
+      }
+
+      if (phase === "message") {
+        ctx.fillStyle = "rgba(255, 255, 255, 0.04)";
+        for (let y = 0; y < h; y += 6) {
+          ctx.fillRect(0, y, w, 2);
+        }
+        drawGlitchTextLine("あなたはヒーローではなくなった。", w / 2, h / 2, Math.max(28, Math.min(64, w * 0.048)), jitterX, jitterY);
+      }
+    }
+
+    function loop(now) {
+      const dt = Math.min((now - lastTime) / 1000, 0.05);
+      lastTime = now;
+      update(dt);
+      draw();
+      requestAnimationFrame(loop);
+    }
+
+    requestAnimationFrame(loop);
+  </script>
+</body>
+</html>

@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>OVERRIDE: WITCHES</title>
+  <link rel="icon" href="data:,">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@700;900&family=Orbitron:wght@700;900&family=Zen+Kaku+Gothic+New:wght@700;900&display=swap" rel="stylesheet">
+  <style>
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+    }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background-color: #050508;
+    }
+    canvas {
+      display: block;
+      width: 100vw;
+      height: 100vh;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="titleCanvas"></canvas>
+
+  <script>
+    const canvas = document.getElementById("titleCanvas");
+    const ctx = canvas.getContext("2d");
+
+    // タイトル背景画像（必要に応じて "title.png" などに変更してください）
+    const TITLE_BG_SRC = "title.jpeg";
+    const NEXT_URL = "mainmenu.html";
+
+    const bgImg = new Image();
+    bgImg.src = TITLE_BG_SRC;
+    let isBgLoaded = false;
+    bgImg.onload = () => { isBgLoaded = true; };
+    bgImg.onerror = () => { isBgLoaded = false; };
+
+    let isTransitioning = false;
+    let transitionAlpha = 0;
+
+    function resize() {
+      canvas.width = window.innerWidth;
+      canvas.height = window.innerHeight;
+    }
+    window.addEventListener("resize", resize);
+    resize();
+
+    function goToMenu() {
+      if (isTransitioning) return;
+      isTransitioning = true;
+    }
+
+    document.addEventListener("keydown", (e) => {
+      if (e.code === "Enter" || e.code === "NumpadEnter") {
+        e.preventDefault();
+        goToMenu();
+      }
+    });
+
+    function drawTitle(now) {
+      const t = now * 0.001;
+      const w = canvas.width;
+      const h = canvas.height;
+
+      ctx.clearRect(0, 0, w, h);
+
+      // 背景画像（プレイヤーは描画しない）
+      if (isBgLoaded && bgImg.naturalWidth > 0) {
+        const scale = Math.max(w / bgImg.naturalWidth, h / bgImg.naturalHeight);
+        const dw = bgImg.naturalWidth * scale;
+        const dh = bgImg.naturalHeight * scale;
+        const dx = (w - dw) / 2;
+        const dy = (h - dh) / 2;
+        ctx.drawImage(bgImg, dx, dy, dw, dh);
+      } else {
+        const grad = ctx.createRadialGradient(w * 0.5, h * 0.45, 40, w * 0.5, h * 0.5, Math.max(w, h) * 0.7);
+        grad.addColorStop(0, "#1d1028");
+        grad.addColorStop(0.55, "#0c0914");
+        grad.addColorStop(1, "#040407");
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, w, h);
+      }
+
+      // 文字を際立たせる暗幕グラデーション
+      const scrim = ctx.createLinearGradient(0, 0, 0, h);
+      scrim.addColorStop(0, "rgba(0, 0, 0, 0.55)");
+      scrim.addColorStop(0.5, "rgba(0, 0, 0, 0.35)");
+      scrim.addColorStop(1, "rgba(0, 0, 0, 0.72)");
+      ctx.fillStyle = scrim;
+      ctx.fillRect(0, 0, w, h);
+
+      // メインタイトル：OVERRIDE: WITCHES
+      const titleSize = Math.max(34, Math.min(92, w * 0.072));
+      const cx = w / 2;
+      const cy = h * 0.44;
+
+      ctx.save();
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.font = `900 ${titleSize}px "Orbitron", "Cinzel", sans-serif`;
+      if ("letterSpacing" in ctx) {
+        ctx.letterSpacing = "0.14em";
+      }
+
+      // わずかな色収差（グリッチ感）
+      const jitter = Math.sin(t * 7.3) > 0.94 ? (Math.random() - 0.5) * 10 : 0;
+      ctx.fillStyle = "rgba(255, 45, 95, 0.55)";
+      ctx.fillText("OVERRIDE: WITCHES", cx - 3 + jitter, cy);
+      ctx.fillStyle = "rgba(0, 240, 255, 0.55)";
+      ctx.fillText("OVERRIDE: WITCHES", cx + 3 - jitter, cy);
+
+      // 本体テキスト＋グロー
+      ctx.shadowColor = "rgba(224, 86, 253, 0.65)";
+      ctx.shadowBlur = 26;
+      ctx.fillStyle = "#f7f4ff";
+      ctx.fillText("OVERRIDE: WITCHES", cx + jitter * 0.4, cy);
+      ctx.restore();
+
+      // 装飾ライン
+      const lineW = Math.min(540, w * 0.58);
+      ctx.save();
+      const lineGrad = ctx.createLinearGradient(cx - lineW / 2, 0, cx + lineW / 2, 0);
+      lineGrad.addColorStop(0, "rgba(255,255,255,0)");
+      lineGrad.addColorStop(0.5, "rgba(255, 209, 102, 0.9)");
+      lineGrad.addColorStop(1, "rgba(255,255,255,0)");
+      ctx.strokeStyle = lineGrad;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(cx - lineW / 2, cy + titleSize * 0.72);
+      ctx.lineTo(cx + lineW / 2, cy + titleSize * 0.72);
+      ctx.stroke();
+      ctx.restore();
+
+      // プロンプト：Enterキーでスタート
+      const promptSize = Math.max(18, Math.min(30, w * 0.024));
+      const pulse = 0.55 + 0.45 * Math.sin(t * 4.2);
+      ctx.save();
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.font = `700 ${promptSize}px "Zen Kaku Gothic New", sans-serif`;
+      if ("letterSpacing" in ctx) {
+        ctx.letterSpacing = "0.18em";
+      }
+      ctx.globalAlpha = pulse;
+      ctx.shadowColor = "rgba(0, 0, 0, 0.95)";
+      ctx.shadowBlur = 12;
+      ctx.fillStyle = "#ffd166";
+      ctx.fillText("Enterキーでスタート", cx, h * 0.68);
+      ctx.restore();
+
+      // Enter押下時のフェードアウト遷移
+      if (isTransitioning) {
+        transitionAlpha = Math.min(1, transitionAlpha + 0.08);
+        ctx.fillStyle = `rgba(0, 0, 0, ${transitionAlpha})`;
+        ctx.fillRect(0, 0, w, h);
+        if (transitionAlpha >= 1) {
+          window.location.href = NEXT_URL;
+          return;
+        }
+      }
+
+      requestAnimationFrame(drawTitle);
+    }
+
+    requestAnimationFrame(drawTitle);
+  </script>
+</body>
+</html>
