@@ -1,4 +1,4 @@
-// ステージ6：全攻撃連携・当たり判定・状態異常管理・撃破後グリッチ演出 → finmenu.html
+// ステージ6：全攻撃連携・背景動画ループ・当たり判定・状態異常管理・撃破後グリッチ演出 → finmenu/titlebagu
 
 const canvas = document.getElementById("gameCanvas");
 const ctx = canvas.getContext("2d");
@@ -24,14 +24,64 @@ function setGeoFont(sizePx, weight = 700) {
   if ("letterSpacing" in ctx) ctx.letterSpacing = "0.06em";
 }
 
-const BG_BEFORE_SRC = "sakugohaikei.png";
-const BG_AFTER_SRC = "bagu.png";
+// 背景動画（stage3.js と同様のループ再生）
+const BG_VIDEO_BEFORE_SRC = "sakugo.mp4";
+const BG_VIDEO_AFTER_SRC = "bagu.mp4";
+const BG_FALLBACK_IMG_BEFORE = "sakugohaikei.png";
+const BG_FALLBACK_IMG_AFTER = "bagu.png";
 const AFTER_ENEMY_SRC = "siren.png";
 
-const bgImg = new Image();
-bgImg.src = BG_BEFORE_SRC;
-let isBgLoaded = false;
-bgImg.onload = () => { isBgLoaded = true; };
+const bgVideo = document.createElement("video");
+bgVideo.loop = true;
+bgVideo.muted = true;
+bgVideo.playsInline = true;
+bgVideo.preload = "auto";
+let isBgVideoReady = false;
+let currentBgVideoSrc = "";
+
+bgVideo.addEventListener("canplay", () => {
+  isBgVideoReady = true;
+});
+bgVideo.addEventListener("loadeddata", () => {
+  isBgVideoReady = true;
+});
+bgVideo.addEventListener("error", () => {
+  isBgVideoReady = false;
+});
+
+function startBgVideo() {
+  if (!bgVideo.src) return;
+  bgVideo.play().catch(() => {});
+}
+
+function stopBgVideo() {
+  bgVideo.pause();
+}
+
+const bgFallbackImg = new Image();
+let isBgFallbackLoaded = false;
+bgFallbackImg.onload = () => { isBgFallbackLoaded = true; };
+bgFallbackImg.onerror = () => { isBgFallbackLoaded = false; };
+
+function applyStage6Background(afterGlitch) {
+  const targetVideo = afterGlitch ? BG_VIDEO_AFTER_SRC : BG_VIDEO_BEFORE_SRC;
+  const targetImg = afterGlitch ? BG_FALLBACK_IMG_AFTER : BG_FALLBACK_IMG_BEFORE;
+
+  isBgFallbackLoaded = false;
+  bgFallbackImg.src = targetImg;
+
+  if (currentBgVideoSrc !== targetVideo) {
+    currentBgVideoSrc = targetVideo;
+    isBgVideoReady = false;
+    bgVideo.pause();
+    bgVideo.src = targetVideo;
+    bgVideo.currentTime = 0;
+    bgVideo.load();
+    if (!isPaused && !isGameOver && !isCleared) {
+      startBgVideo();
+    }
+  }
+}
 
 const afterEnemyImg = new Image();
 afterEnemyImg.src = AFTER_ENEMY_SRC;
@@ -71,17 +121,21 @@ function stopBgm() {
   bgmPendingUnlock = false;
 }
 
-function unlockStage6Bgm() {
+function unlockStage6BgmAndVideo() {
+  if (!isPaused && !isGameOver && !isCleared) {
+    startBgVideo();
+  }
   if (bgmStoppedByUser || isGameOver || isCleared) return;
   if (bgmPendingUnlock || bgmAudio.paused) {
     playBgm(false);
   }
 }
 
-window.addEventListener("pointerdown", unlockStage6Bgm, { passive: true });
-window.addEventListener("keydown", unlockStage6Bgm, { passive: true });
+window.addEventListener("pointerdown", unlockStage6BgmAndVideo, { passive: true });
+window.addEventListener("keydown", unlockStage6BgmAndVideo, { passive: true });
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible" && !bgmStoppedByUser && !isPaused && !isGameOver && !isCleared) {
+    startBgVideo();
     if (bgmPendingUnlock || bgmAudio.paused) {
       playBgm(false);
     }
@@ -95,8 +149,9 @@ let isPaused = false;
 let isGameOver = false;
 let isCleared = false;
 let isOrangeMoveArea = false;
+let firingActiveTimer = 0;
 
-const STAGE6_MAX_HP = typeof ENEMY6_MAX_HP === "number" ? ENEMY6_MAX_HP : 500;
+const STAGE6_MAX_HP = typeof ENEMY6_MAX_HP === "number" ? ENEMY6_MAX_HP : 200;
 const moveArea = { x: 0, y: 0, w: 0, h: 0 };
 const enemy = { x: 0, y: 0, w: 380, h: 200, hp: STAGE6_MAX_HP, maxHp: STAGE6_MAX_HP };
 const bullets = [];
@@ -119,8 +174,8 @@ const ERROR_LOG_TEMPLATES = [
   "FATAL: SAVE_STATE_INTEGRITY_FAILED [STAGE_6]",
   "EXCEPTION: REALITY_ANCHOR_LOST (PLAYER_HP == 0)",
   "PANIC: KERNEL_PARADOX // SAKUGO_OVERFLOW",
-  "WARN: UNHANDLED_ENTITY_REJECTION @ bagu.png",
-  "ERR_0xDEAD: POINTER_DESYNC in stage6_4.js",
+  "WARN: UNHANDLED_ENTITY_REJECTION @ bagu.mp4",
+  "ERR_0xDEAD: POINTER_DESYNC in stage6.js",
   "CRITICAL: WORLD_FLAG_RESET_QUEUE_TRIGGERED",
   "SEGMENTATION_FAULT: WITCH_OVERRIDE_EXCEPTION",
   "SYS_HALT: CANNOT_RECOVER_TIMELINE_NODE_06",
@@ -171,8 +226,10 @@ function startStage6GameOverSequence() {
   if (gameOverSeq.active || endingSeq.active) return;
   isGameOver = true;
   isPaused = false;
+  firingActiveTimer = 0;
   bullets.length = 0;
   if (typeof resetEnemyAttacks === "function") resetEnemyAttacks();
+  stopBgVideo();
   stopBgm();
 
   const keepProgress = isSixthOrLaterClear();
@@ -298,6 +355,7 @@ function startEndingSequence() {
   endingSeq.lineIndex = 0;
   endingSeq.enemyAlpha = 0;
   endingSeq.glitchIntensity = 0;
+  firingActiveTimer = 0;
   bullets.length = 0;
   if (typeof resetEnemyAttacks === "function") resetEnemyAttacks();
 }
@@ -307,6 +365,7 @@ function resetStage() {
   isGameOver = false;
   isCleared = false;
   isOrangeMoveArea = false;
+  firingActiveTimer = 0;
   introBannerTimer = INTRO_BANNER_DURATION;
   endingSeq.active = false;
   endingSeq.step = "idle";
@@ -317,8 +376,8 @@ function resetStage() {
   gameOverSeq.logs = [];
 
   bullets.length = 0;
-  bgImg.src = BG_BEFORE_SRC;
-  isBgLoaded = false;
+  currentBgVideoSrc = "";
+  applyStage6Background(false);
 
   const maxHp = typeof ENEMY6_MAX_HP === "number" ? ENEMY6_MAX_HP : STAGE6_MAX_HP;
   enemy.maxHp = maxHp;
@@ -345,13 +404,16 @@ document.addEventListener("keydown", (e) => {
   if (e.code === "Escape" && !isGameOver && !isCleared) {
     isPaused = !isPaused;
     if (isPaused) {
+      stopBgVideo();
       bgmAudio.pause();
-    } else if (!bgmStoppedByUser) {
-      playBgm(false);
+    } else {
+      startBgVideo();
+      if (!bgmStoppedByUser) playBgm(false);
     }
     return;
   }
   if (isGameOver && (e.code === "Enter" || e.code === "NumpadEnter")) {
+    stopBgVideo();
     stopBgm();
     window.location.href = gameOverSeq.redirectUrl || MAIN_MENU_URL;
     return;
@@ -369,6 +431,9 @@ canvas.addEventListener("mousemove", (e) => {
 
 canvas.addEventListener("mousedown", (e) => {
   if (e.button !== 0 || isPaused || isGameOver || isCleared || endingSeq.active || gameOverSeq.active) return;
+  // 封印中は弾を撃てない
+  if ((player.sealTimer || 0) > 0) return;
+
   const pcx = player.x + player.w / 2;
   const pcy = player.y + player.h / 2;
   const speed = 620;
@@ -379,6 +444,14 @@ canvas.addEventListener("mousedown", (e) => {
     vy: Math.sin(player.aim) * speed,
     r: 6
   });
+
+  // 「監視されている…」中の射撃も「動いた判定」にする
+  firingActiveTimer = Math.max(firingActiveTimer, 0.25);
+  player.isMovingNow = true;
+  if (isOrangeMoveArea && !((typeof orangeState !== "undefined" && (orangeState.graceTimer || 0) > 0))) {
+    player.watchAlertActive = true;
+    player.watchInvincible = false;
+  }
 });
 
 window.addEventListener("resize", layoutStage);
@@ -428,8 +501,7 @@ function updateEndingSequence(dt) {
     if (endingSeq.timer <= 0) { endingSeq.step = "blackout_switch"; endingSeq.timer = 0.45; }
   } else if (endingSeq.step === "blackout_switch") {
     if (endingSeq.timer <= 0) {
-      bgImg.src = BG_AFTER_SRC;
-      isBgLoaded = false;
+      applyStage6Background(true);
       endingSeq.step = "enemy_fadein";
       endingSeq.timer = 2.6;
     }
@@ -466,6 +538,7 @@ function updateEndingSequence(dt) {
     }
   } else if (endingSeq.step === "final_blackout") {
     if (endingSeq.timer <= 0) {
+      stopBgVideo();
       stopBgm();
       window.location.href = "titlebagu.html";
     }
@@ -488,7 +561,7 @@ function updateStage(dt) {
     return;
   }
 
-  // 状態異常タイマーの更新
+  if (firingActiveTimer > 0) firingActiveTimer = Math.max(0, firingActiveTimer - dt);
   if (player.hitTimer > 0) player.hitTimer = Math.max(0, player.hitTimer - dt);
   if (player.sealTimer > 0) player.sealTimer = Math.max(0, player.sealTimer - dt);
   if (player.invertBannerTimer > 0) player.invertBannerTimer = Math.max(0, player.invertBannerTimer - dt);
@@ -619,13 +692,6 @@ function drawGameOverOverlay() {
     const cy = canvas.height / 2;
     drawGlitchTextLine("ERROR", cx, cy - 56, 78, gameOverSeq.jitterX, gameOverSeq.jitterY);
     drawGlitchTextLine("あなたはさくごに敗北した。", cx, cy + 36, 36, -gameOverSeq.jitterX * 0.6, gameOverSeq.jitterY * 0.5);
-
-    ctx.fillStyle = "#ffd166";
-    setGeoFont(18, 700);
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    const destLabel = gameOverSeq.shouldResetProgress ? " " : " ";
-    ctx.fillText(`${destLabel}  `, cx, cy + 108);
   }
   ctx.restore();
 }
@@ -639,8 +705,10 @@ function drawStage() {
     return;
   }
 
-  if (isBgLoaded) {
-    ctx.drawImage(bgImg, 0, 0, canvas.width, canvas.height);
+  if (isBgVideoReady && bgVideo.readyState >= 2) {
+    ctx.drawImage(bgVideo, 0, 0, canvas.width, canvas.height);
+  } else if (isBgFallbackLoaded && bgFallbackImg.naturalWidth > 0) {
+    ctx.drawImage(bgFallbackImg, 0, 0, canvas.width, canvas.height);
   } else {
     ctx.fillStyle = endingSeq.active && endingSeq.step !== "bg_glitch" ? "#09070d" : "#120d1d";
     ctx.fillRect(0, 0, canvas.width, canvas.height);
@@ -800,4 +868,5 @@ function drawStageOverlay() {
 }
 
 layoutStage();
+applyStage6Background(false);
 playBgm(false);

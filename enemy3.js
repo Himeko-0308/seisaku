@@ -43,9 +43,12 @@ const DIR_SYMBOL = {
 // 敵回復確率テーブル（ミス0:0.01%, 1:0.1%, 2:1%, 3:10%, 4以上:100%）
 const ENEMY_HEAL_PROBS = [0.0001, 0.001, 0.01, 0.1, 1.0];
 
-// 矢印の制限時間（秒）
-const ARROW_TIME_NORMAL = 3.0;
-const ARROW_TIME_PHASE2 = 1.0;
+// =========================================================
+// ▼ ここを変えれば「矢印4つまとめの制限時間（秒）」を調整できます
+// =========================================================
+const ARROW_GROUP_TIME_NORMAL = 4.0; // 通常時：4つ合計の制限時間
+const ARROW_GROUP_TIME_PHASE2 = 2.0; // 形態変化後：4つ合計の制限時間
+// =========================================================
 
 // -----------------------------
 // 2. 攻撃状態管理
@@ -57,12 +60,12 @@ let betweenAttackTimer = 0.8;
 let phase2BannerTimer = 0;
 let hasEnteredPhase2 = false;
 
-// 矢印除けゲーム状態（1ターン4つ・左から順に判定）
+// 矢印除けゲーム状態（1ターン4つ・まとめて1つの制限時間）
 const arrowState = {
   arrows: [],          // [{ dir, status: "pending" | "ok" | "miss" }]
   currentIndex: 0,
-  timeLimit: ARROW_TIME_NORMAL,
-  timer: ARROW_TIME_NORMAL,
+  timeLimit: ARROW_GROUP_TIME_NORMAL,
+  timer: ARROW_GROUP_TIME_NORMAL,
   missCount: 0,
   feedbackText: "",
   feedbackColor: "#ffffff",
@@ -97,7 +100,7 @@ function getCurrentHealPercentLabel() {
 }
 
 function getArrowTimeLimit() {
-  return isPhase2 ? ARROW_TIME_PHASE2 : ARROW_TIME_NORMAL;
+  return isPhase2 ? ARROW_GROUP_TIME_PHASE2 : ARROW_GROUP_TIME_NORMAL;
 }
 
 function resetEnemyAttacks() {
@@ -109,8 +112,8 @@ function resetEnemyAttacks() {
 
   arrowState.arrows = [];
   arrowState.currentIndex = 0;
-  arrowState.timeLimit = ARROW_TIME_NORMAL;
-  arrowState.timer = ARROW_TIME_NORMAL;
+  arrowState.timeLimit = ARROW_GROUP_TIME_NORMAL;
+  arrowState.timer = ARROW_GROUP_TIME_NORMAL;
   arrowState.missCount = 0;
   arrowState.feedbackText = "";
   arrowState.feedbackTimer = 0;
@@ -124,7 +127,6 @@ function resetEnemyAttacks() {
 }
 
 function onEnterPhase2() {
-  // 形態変化の初回突入時のみバナーを表示（missCount は変更しない）
   if (hasEnteredPhase2) return;
   hasEnteredPhase2 = true;
   phase2BannerTimer = 2.1;
@@ -152,21 +154,15 @@ function setupArrowAttack() {
   arrowState.isFinishing = false;
   arrowState.doneTimer = 0;
   arrowState.feedbackText = isPhase2
-    ? "反転！左から順に逆方向を押せ！"
-    : "左から順に矢印の方向を押せ！";
+    ? `反転！${arrowState.timeLimit.toFixed(1)}秒以内に4つ逆方向を押せ！`
+    : `${arrowState.timeLimit.toFixed(1)}秒以内に4つ左から順に入力！`;
   arrowState.feedbackColor = isPhase2 ? "#ff758f" : "#ffd166";
   arrowState.feedbackTimer = 1.1;
 }
 
-function advanceArrowOrFinish() {
-  arrowState.currentIndex += 1;
-  if (arrowState.currentIndex >= arrowState.arrows.length) {
-    arrowState.isFinishing = true;
-    arrowState.doneTimer = 0.65;
-  } else {
-    arrowState.timeLimit = getArrowTimeLimit();
-    arrowState.timer = arrowState.timeLimit;
-  }
+function finishArrowGroup() {
+  arrowState.isFinishing = true;
+  arrowState.doneTimer = 0.65;
 }
 
 function resolveArrowStep(isSuccess, reasonText = "") {
@@ -195,7 +191,39 @@ function resolveArrowStep(isSuccess, reasonText = "") {
   }
 
   arrowState.feedbackTimer = 0.9;
-  advanceArrowOrFinish();
+  arrowState.currentIndex += 1;
+
+  if (arrowState.currentIndex >= arrowState.arrows.length) {
+    finishArrowGroup();
+  }
+}
+
+function resolveArrowGroupTimeout() {
+  let remainingMiss = 0;
+  for (let i = arrowState.currentIndex; i < arrowState.arrows.length; i++) {
+    if (arrowState.arrows[i].status === "pending") {
+      arrowState.arrows[i].status = "miss";
+      remainingMiss += 1;
+    }
+  }
+
+  if (remainingMiss > 0) {
+    arrowState.missCount = Math.min(arrowState.missCount + remainingMiss, ENEMY_HEAL_PROBS.length - 1);
+    damagePlayer(remainingMiss);
+
+    const healProb = getCurrentHealProbability();
+    let healedMsg = "";
+    if (Math.random() < healProb) {
+      enemy.hp = enemy.maxHp;
+      healedMsg = " / 敵HPがMAX回復！";
+    }
+    arrowState.feedbackText = `時間切れ！残り${remainingMiss}個MISS (-${remainingMiss}HP / 回復確率:${getCurrentHealPercentLabel()})${healedMsg}`;
+    arrowState.feedbackColor = "#ff5a5f";
+    arrowState.feedbackTimer = 1.2;
+  }
+
+  arrowState.currentIndex = arrowState.arrows.length;
+  finishArrowGroup();
 }
 
 function mapKeyEventToDir(e) {
@@ -238,7 +266,8 @@ function updateArrowAttack(dt) {
 
   arrowState.timer -= dt;
   if (arrowState.timer <= 0) {
-    resolveArrowStep(false, "時間切れ");
+    arrowState.timer = 0;
+    resolveArrowGroupTimeout();
   }
 }
 
@@ -272,26 +301,23 @@ function drawArrowAttack() {
 
   ctx.save();
 
-  // プレイヤー移動範囲のすぐ上の枠
   ctx.fillStyle = isPhase2 ? "rgba(42, 14, 46, 0.9)" : "rgba(14, 24, 42, 0.9)";
   ctx.strokeStyle = isPhase2 ? "#ff4d6d" : "#4ea8de";
   ctx.lineWidth = 3;
   ctx.fillRect(boxX, boxY, boxW, boxH);
   ctx.strokeRect(boxX, boxY, boxW, boxH);
 
-  // 枠上部の情報表示
   ctx.fillStyle = isPhase2 ? "#ff8fa3" : "#ffd166";
   ctx.font = "bold 15px sans-serif";
   ctx.textAlign = "center";
   ctx.textBaseline = "bottom";
-  const modeLabel = isPhase2 ? "【反転＆加速】逆方向を押せ！" : "【矢印除け】左から順に入力";
+  const modeLabel = isPhase2 ? "【反転＆加速】4つまとめて逆方向！" : "【矢印除け】4つまとめて左から順に入力";
   ctx.fillText(
-    `${modeLabel}   敵回復確率: ${getCurrentHealPercentLabel()} (ミス:${arrowState.missCount})`,
+    `${modeLabel}   残り:${arrowState.timer.toFixed(1)}s   敵回復確率: ${getCurrentHealPercentLabel()} (ミス:${arrowState.missCount})`,
     canvas.width / 2,
     boxY - 6
   );
 
-  // 4つの矢印を左から順番に描画
   for (let i = 0; i < count; i++) {
     const item = arrowState.arrows[i];
     const sx = boxX + padX + i * (slotSize + gap);
@@ -322,7 +348,7 @@ function drawArrowAttack() {
     drawArrowIcon(item.dir, sx + slotSize / 2, sy + slotSize / 2, 46);
   }
 
-  // 現在矢印の制限時間バー
+  // 4つまとめの制限時間バー
   if (!arrowState.isFinishing) {
     const ratio = Math.max(0, arrowState.timer / arrowState.timeLimit);
     ctx.fillStyle = "rgba(255,255,255,0.2)";
@@ -331,7 +357,6 @@ function drawArrowAttack() {
     ctx.fillRect(boxX + padX, boxY + boxH - 14, (boxW - padX * 2) * ratio, 6);
   }
 
-  // フィードバック表示
   if (arrowState.feedbackTimer > 0 && arrowState.feedbackText) {
     ctx.fillStyle = arrowState.feedbackColor;
     ctx.font = "bold 20px sans-serif";
@@ -511,7 +536,6 @@ function drawDiceAttack() {
 
   ctx.save();
 
-  // おしゃれな数字提示カード
   const cardW = shownTargets.length === 2 ? 250 : 170;
   const cardH = 68;
   ctx.fillStyle = "rgba(18, 14, 34, 0.88)";
@@ -530,7 +554,6 @@ function drawDiceAttack() {
   ctx.font = "bold 30px Georgia, serif";
   ctx.fillText(shownTargets.join("   ✦   "), cx, cy - 86);
 
-  // サイコロ描画＆投げアニメーション
   if (diceState.phase === "reveal") {
     drawFancyDice(shownTargets[0], cx, cy - 4, 86, 0, 1, glow);
     ctx.fillStyle = "#e0fbfc";
@@ -542,7 +565,6 @@ function drawDiceAttack() {
     const rot = t * Math.PI * 4;
     const scale = 0.9 + Math.sin(t * Math.PI) * 0.25;
 
-    // 周囲のきらめき演出
     for (let i = 0; i < 8; i++) {
       const ang = (i * Math.PI * 2) / 8 + t * 5;
       const dist = 62 + Math.sin(t * Math.PI * 2 + i) * 14;

@@ -1,7 +1,11 @@
-// プレイヤー：自由移動＋操作反転（20秒タイマー）＋封印（移動不能）＋第2形態重力モード対応
+// プレイヤー：自由移動＋操作反転（20秒タイマー）＋封印（移動不能）＋第2形態重力モード対応（ジャンプなし）
 
 const MOVE_SPEED = 260;
 const MAX_HP = 10;
+const GRAVITY_ACCEL = 9000;
+const GRAVITY_MAX_SPEED = 3000;
+const GRAVITY_FLIP_BOOST = 1200;
+const GRAVITY_ENTRY_DROP_SPEED = 640;
 
 const player = {
   x: 80,
@@ -15,18 +19,30 @@ const player = {
   hp: MAX_HP,
   hitTimer: 0,
   aim: 0,
-  // 状態異常・第2形態用
-  sealTimer: 0,          // 10秒間移動不能
+  sealTimer: 0,
   controlsInverted: false,
-  invertTimer: 0,        // 操作反転の残り時間（20秒）
-  invertBannerTimer: 0,  // 「改竄により操作が反転している…」表示時間（2秒）
-  gravityMode: false,    // true のとき上下重力＋ジャンプ
-  gravityDir: 1,         // 1: 下向き重力, -1: 上向き重力
+  invertTimer: 0,
+  invertBannerTimer: 0,
+  gravityMode: false,
+  gravityDir: 1,
+  gravityEntryDropPending: false,
   onGround: false,
-  continuousMoveTime: 0, // オレンジ枠中の連続移動時間
-  isMovingNow: false,    // 現在移動中か
-  watchInvincible: false // 監視中に動いていない間の無敵
+  continuousMoveTime: 0,
+  isMovingNow: false,
+  watchInvincible: false,
+  watchGraceActive: false,
+  watchAlertActive: false
 };
+
+let prevGravityMode = false;
+
+function triggerGravityEntryDrop() {
+  player.gravityMode = true;
+  player.gravityDir = 1;
+  player.vy = GRAVITY_ENTRY_DROP_SPEED;
+  player.onGround = false;
+  player.gravityEntryDropPending = false;
+}
 
 function resetPlayer() {
   player.x = 80;
@@ -42,10 +58,14 @@ function resetPlayer() {
   player.invertBannerTimer = 0;
   player.gravityMode = false;
   player.gravityDir = 1;
+  player.gravityEntryDropPending = false;
   player.onGround = false;
   player.continuousMoveTime = 0;
   player.isMovingNow = false;
   player.watchInvincible = false;
+  player.watchGraceActive = false;
+  player.watchAlertActive = false;
+  prevGravityMode = false;
 }
 
 const playerImg = new Image();
@@ -84,7 +104,6 @@ function updatePlayer(dt) {
     player.invertBannerTimer = Math.max(0, player.invertBannerTimer - dt);
   }
 
-  // 操作反転の20秒カウントダウン
   if (player.controlsInverted) {
     player.invertTimer -= dt;
     if (player.invertTimer <= 0) {
@@ -98,7 +117,6 @@ function updatePlayer(dt) {
   let inputUp = Boolean(keys["ArrowUp"] || keys["KeyW"]);
   let inputDown = Boolean(keys["ArrowDown"] || keys["KeyS"]);
 
-  // 操作反転（20秒間継続）
   if (player.controlsInverted) {
     const nextLeft = inputRight;
     const nextRight = inputLeft;
@@ -112,18 +130,30 @@ function updatePlayer(dt) {
 
   const canMove = player.sealTimer <= 0;
 
+  if (player.gravityMode && !prevGravityMode) {
+    player.gravityEntryDropPending = true;
+  }
+  prevGravityMode = player.gravityMode;
+
   if (!canMove) {
     player.vx = 0;
     player.vy = 0;
   } else if (player.gravityMode) {
-    // 重力反転は明示的に押した瞬間だけ切り替え（ぴょんぴょん跳ね防止）
+    if (player.gravityEntryDropPending) {
+      player.gravityDir = 1;
+      player.vy = GRAVITY_ENTRY_DROP_SPEED;
+      player.onGround = false;
+      player.gravityEntryDropPending = false;
+    }
+
+    // 上下で重力向きを高速切り替え（開始時以外の強制下戻しはしない）
     if (inputUp && player.gravityDir !== -1) {
       player.gravityDir = -1;
-      player.vy = 0;
+      player.vy = -GRAVITY_FLIP_BOOST;
       player.onGround = false;
     } else if (inputDown && player.gravityDir !== 1) {
       player.gravityDir = 1;
-      player.vy = 0;
+      player.vy = GRAVITY_FLIP_BOOST;
       player.onGround = false;
     }
 
@@ -131,12 +161,10 @@ function updatePlayer(dt) {
     if (inputRight) player.vx += MOVE_SPEED;
     if (inputLeft) player.vx -= MOVE_SPEED;
 
-    if (!player.onGround) {
-      const gravityAccel = 950;
-      player.vy = Math.max(-520, Math.min(520, player.vy + player.gravityDir * gravityAccel * dt));
-    } else {
-      player.vy = 0;
-    }
+    player.vy = Math.max(
+      -GRAVITY_MAX_SPEED,
+      Math.min(GRAVITY_MAX_SPEED, player.vy + player.gravityDir * GRAVITY_ACCEL * dt)
+    );
   } else {
     player.vx = 0;
     player.vy = 0;
@@ -149,9 +177,9 @@ function updatePlayer(dt) {
   player.x += player.vx * dt;
   player.y += player.vy * dt;
 
-  // 移動範囲クランプ＆接地判定
   if (typeof moveArea !== "undefined" && moveArea.w > 0 && moveArea.h > 0) {
     player.onGround = false;
+
     if (player.x < moveArea.x) {
       player.x = moveArea.x;
       player.vx = 0;
@@ -180,14 +208,17 @@ function updatePlayer(dt) {
     }
   }
 
-  const isMovingNow = canMove && (Math.abs(player.vx) > 5 || Math.abs(player.vy) > 5);
+  const isFiringNow = typeof firingActiveTimer !== "undefined" && firingActiveTimer > 0;
+  const isMovingNow = (canMove && (Math.abs(player.vx) > 5 || Math.abs(player.vy) > 5)) || isFiringNow;
   player.isMovingNow = isMovingNow;
 
   const isOrangeActive = typeof isOrangeMoveArea !== "undefined" && isOrangeMoveArea;
-  player.watchInvincible = isOrangeActive && !isMovingNow;
+  const isGraceActive = isOrangeActive && typeof orangeState !== "undefined" && orangeState.graceTimer > 0;
+  player.watchGraceActive = isGraceActive;
+  player.watchAlertActive = isOrangeActive && !isGraceActive && isMovingNow;
+  player.watchInvincible = isOrangeActive && !isGraceActive && !isMovingNow;
 
-  // オレンジ枠（移動切り替え）中の連続移動ダメージ判定（1秒続くごとに1ダメ）
-  if (isOrangeActive && isMovingNow) {
+  if (isOrangeActive && !isGraceActive && isMovingNow) {
     player.continuousMoveTime += dt;
     if (player.continuousMoveTime >= 1.0) {
       const stacks = Math.floor(player.continuousMoveTime);
@@ -213,13 +244,33 @@ function drawPlayer() {
   if (typeof isVideoPlaying === "function" && isVideoPlaying()) return;
   if (typeof isFinaleActive === "function" && isFinaleActive()) return;
 
+  if (player.watchAlertActive) {
+    const cx = player.x + player.w / 2;
+    const cy = player.y + player.h / 2;
+    const pulse = 0.65 + 0.35 * Math.sin(performance.now() * 0.018);
+
+    ctx.save();
+    const grad = ctx.createRadialGradient(cx, cy, 8, cx, cy, 38);
+    grad.addColorStop(0, `rgba(255, 45, 75, ${0.42 * pulse})`);
+    grad.addColorStop(1, "rgba(255, 45, 75, 0)");
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(cx, cy, 38, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.strokeStyle = `rgba(255, 60, 85, ${0.92 * pulse})`;
+    ctx.lineWidth = 3;
+    ctx.strokeRect(player.x - 6, player.y - 6, player.w + 12, player.h + 12);
+    ctx.restore();
+  }
+
   if (player.hitTimer > 0 || player.watchInvincible) {
     ctx.globalAlpha = 0.55;
   }
 
   ctx.save();
   ctx.translate(player.x + player.w / 2, player.y + player.h / 2);
-  ctx.scale(player.facing, 1);
+  ctx.scale(player.facing, player.gravityMode ? player.gravityDir : 1);
   if (playerImg.complete && playerImg.naturalWidth > 0) {
     ctx.drawImage(playerImg, -player.w / 2, -player.h / 2, player.w, player.h);
   } else {
@@ -229,7 +280,6 @@ function drawPlayer() {
   ctx.restore();
   ctx.globalAlpha = 1;
 
-  // 封印中エフェクト（拘束枠＋交差ライン）
   if (player.sealTimer > 0) {
     const pad = 7;
     const x = player.x - pad;

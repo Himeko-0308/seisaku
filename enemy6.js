@@ -1,11 +1,20 @@
-// ステージ6 敵攻撃パターン統合（全攻撃法・当たり判定・演出対応 / 2枠同時）
+// ステージ6 敵攻撃パターン統合（全攻撃法・当たり判定・演出対応 / 2枠同時・矢印単独）
 
-const ENEMY6_MAX_HP = 200;
+const ENEMY6_MAX_HP = 500;
 const MAX_ACTIVE_SLOTS = 2;
 const NOTICE_FONT = '"Zen Kaku Gothic New", "Jost", "Orbitron", "Hiragino Kaku Gothic ProN", sans-serif';
 const ENEMY_HEAL_PROBS = [0.0001, 0.001, 0.01, 0.1, 1.0];
 
-// アセット（enemy2 / enemy3 / enemy4 / enemy5 準拠）
+// 矢印4つまとめの制限時間（形態変化後・単独発火 1.5 秒）
+const ARROW_GROUP_TIME_PHASE2 = 1.5;
+
+// 重力壁パラメータ（上下接触・一定速度・高密度）
+const GRAVITY_WALL_SPAWN_INTERVAL = 0.52;
+const GRAVITY_WALL_BASE_SPEED = -560;
+const GRAVITY_WALL_SPEED_JITTER = 0;
+const GRAVITY_WALL_WIDTH = 54;
+
+// アセット
 const attackCommonImg = new Image();
 attackCommonImg.src = "bagugirei.png";
 let isAttackCommonLoaded = false;
@@ -102,20 +111,22 @@ const ofudaState = {
   touching: []
 };
 
-// 4. 矢印除け（形態変化後：反転＆1.0秒）
+// 4. 矢印除け（4つまとめ・1.5秒・単独）
 const arrowState = {
   active: false,
   arrows: [],
   index: 0,
-  timer: 1.0,
-  timeLimit: 1.0,
+  timer: ARROW_GROUP_TIME_PHASE2,
+  timeLimit: ARROW_GROUP_TIME_PHASE2,
   missCount: 0,
   feedback: "",
   feedbackColor: "#ffffff",
-  feedbackTimer: 0
+  feedbackTimer: 0,
+  isFinishing: false,
+  doneTimer: 0
 };
 
-// 5. サイコロ（形態変化後：2個）
+// 5. サイコロ（2個・黒地に白目）
 const diceState = {
   active: false,
   targets: [],
@@ -158,7 +169,7 @@ const sealState = {
   trackDuration: 4.0,
   lockDuration: 1.0,
   angle: 0,
-  radius: 120,
+  radius: 150,
   anchorX: 0,
   anchorY: 0
 };
@@ -180,7 +191,7 @@ const gravityState = {
   active: false,
   elapsed: 0,
   duration: 12.0,
-  spawnTimer: 0.4,
+  spawnTimer: 0.1,
   walls: []
 };
 
@@ -255,6 +266,55 @@ function drawWireCube(cx, cy, size, rotX, rotY, color = "#ffd166", lw = 2.2) {
   ctx.restore();
 }
 
+function drawFancyDice(value, cx, cy, size, rotation = 0, scale = 1, glowColor = "#ff4d6d") {
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.rotate(rotation);
+  ctx.scale(scale, scale);
+
+  ctx.shadowColor = glowColor;
+  ctx.shadowBlur = 18;
+  ctx.fillStyle = "#111116";
+  ctx.strokeStyle = glowColor;
+  ctx.lineWidth = 3;
+
+  const half = size / 2;
+  const r = Math.max(8, size * 0.16);
+  ctx.beginPath();
+  ctx.moveTo(-half + r, -half);
+  ctx.lineTo(half - r, -half);
+  ctx.quadraticCurveTo(half, -half, half, -half + r);
+  ctx.lineTo(half, half - r);
+  ctx.quadraticCurveTo(half, half, half - r, half);
+  ctx.lineTo(-half + r, half);
+  ctx.quadraticCurveTo(-half, half, -half, half - r);
+  ctx.lineTo(-half, -half + r);
+  ctx.quadraticCurveTo(-half, -half, -half + r, -half);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.shadowBlur = 0;
+  const offset = size * 0.24;
+  const pipR = size * 0.088;
+  const pips = {
+    1: [[0, 0]],
+    2: [[-offset, -offset], [offset, offset]],
+    3: [[-offset, -offset], [0, 0], [offset, offset]],
+    4: [[-offset, -offset], [offset, -offset], [-offset, offset], [offset, offset]],
+    5: [[-offset, -offset], [offset, -offset], [0, 0], [-offset, offset], [offset, offset]],
+    6: [[-offset, -offset], [offset, -offset], [-offset, 0], [offset, 0], [-offset, offset], [offset, offset]]
+  };
+
+  ctx.fillStyle = value === 1 ? "#ff4d6d" : "#ffffff";
+  for (const [px, py] of pips[value] || pips[1]) {
+    ctx.beginPath();
+    ctx.arc(px, py, pipR, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
 function resetEnemyAttacks() {
   activeSlots = [];
   lastAttackType = null;
@@ -273,7 +333,12 @@ function resetEnemyAttacks() {
 
   arrowState.active = false;
   arrowState.arrows = [];
+  arrowState.index = 0;
+  arrowState.timer = ARROW_GROUP_TIME_PHASE2;
+  arrowState.timeLimit = ARROW_GROUP_TIME_PHASE2;
   arrowState.feedbackTimer = 0;
+  arrowState.isFinishing = false;
+  arrowState.doneTimer = 0;
 
   diceState.active = false;
 
@@ -293,13 +358,22 @@ function resetEnemyAttacks() {
 
   orangeState.active = false;
   if (typeof isOrangeMoveArea !== "undefined") isOrangeMoveArea = false;
-  if (typeof player !== "undefined") {
+  if (typeof firingActiveTimer !== "undefined") firingActiveTimer = 0;
+  if (typeof resetPlayer === "function") {
+    const savedHp = typeof player !== "undefined" ? player.hp : MAX_HP;
+    resetPlayer();
+    player.hp = savedHp;
+  } else if (typeof player !== "undefined") {
     player.gravityMode = false;
+    player.gravityDir = 1;
+    player.gravityEntryDropPending = false;
     player.controlsInverted = false;
     player.invertTimer = 0;
     player.invertBannerTimer = 0;
     player.sealTimer = 0;
     player.watchInvincible = false;
+    player.watchGraceActive = false;
+    player.watchAlertActive = false;
   }
 }
 
@@ -332,6 +406,7 @@ function spawnChaserEnemy() {
 
 function startAttack(type) {
   if (type === "invert") {
+    if (arrowState.active || activeSlots.includes("arrow_p2")) return false;
     if (player.controlsInverted) return false;
     player.controlsInverted = true;
     player.invertTimer = 20.0;
@@ -340,6 +415,27 @@ function startAttack(type) {
     return true;
   }
 
+  if (type === "arrow_p2") {
+    if (activeSlots.length > 0 || arrowState.active) return false;
+    arrowState.active = true;
+    arrowState.arrows = Array.from({ length: 4 }, () => ({
+      dir: DIRS[Math.floor(Math.random() * 4)],
+      status: "pending"
+    }));
+    arrowState.index = 0;
+    arrowState.timeLimit = ARROW_GROUP_TIME_PHASE2;
+    arrowState.timer = ARROW_GROUP_TIME_PHASE2;
+    arrowState.isFinishing = false;
+    arrowState.doneTimer = 0;
+    arrowState.feedback = `反転＆加速！${ARROW_GROUP_TIME_PHASE2.toFixed(1)}秒以内に4つ逆方向！`;
+    arrowState.feedbackColor = "#ff758f";
+    arrowState.feedbackTimer = 1.0;
+    activeSlots.push(type);
+    lastAttackType = type;
+    return true;
+  }
+
+  if (arrowState.active || activeSlots.includes("arrow_p2")) return false;
   if (activeSlots.length >= MAX_ACTIVE_SLOTS || activeSlots.includes(type)) return false;
 
   if (type === "laser") {
@@ -402,22 +498,6 @@ function startAttack(type) {
     ofudaState.elapsed = 0;
     ofudaState.baseAngle = 0;
     ofudaState.touching = new Array(ofudaState.barCount).fill(false);
-    activeSlots.push(type);
-    lastAttackType = type;
-    return true;
-  }
-
-  if (type === "arrow_p2") {
-    arrowState.active = true;
-    arrowState.arrows = Array.from({ length: 4 }, () => ({
-      dir: DIRS[Math.floor(Math.random() * 4)],
-      status: "pending"
-    }));
-    arrowState.index = 0;
-    arrowState.timer = arrowState.timeLimit;
-    arrowState.feedback = "反転＆加速！逆方向を押せ！";
-    arrowState.feedbackColor = "#ff758f";
-    arrowState.feedbackTimer = 1.0;
     activeSlots.push(type);
     lastAttackType = type;
     return true;
@@ -489,10 +569,16 @@ function startAttack(type) {
   if (type === "gravity") {
     gravityState.active = true;
     gravityState.elapsed = 0;
-    gravityState.spawnTimer = 0.4;
+    gravityState.spawnTimer = 0.1;
     gravityState.walls = [];
-    player.gravityMode = true;
-    player.gravityDir = 1;
+    if (typeof triggerGravityEntryDrop === "function") {
+      triggerGravityEntryDrop();
+    } else {
+      player.gravityMode = true;
+      player.gravityDir = 1;
+      player.vy = 0;
+      player.onGround = false;
+    }
     activeSlots.push(type);
     lastAttackType = type;
     return true;
@@ -508,6 +594,11 @@ function startAttack(type) {
   }
 
   return false;
+}
+
+function finishArrowGroup() {
+  arrowState.isFinishing = true;
+  arrowState.doneTimer = 0.55;
 }
 
 function resolveArrowStep(isGood, reason = "") {
@@ -535,15 +626,38 @@ function resolveArrowStep(isGood, reason = "") {
 
   arrowState.feedbackTimer = 0.85;
   arrowState.index += 1;
-  arrowState.timer = arrowState.timeLimit;
   if (arrowState.index >= arrowState.arrows.length) {
-    arrowState.active = false;
-    finishSlot("arrow_p2");
+    finishArrowGroup();
   }
 }
 
+function resolveArrowGroupTimeout() {
+  let remainingMiss = 0;
+  for (let i = arrowState.index; i < arrowState.arrows.length; i++) {
+    if (arrowState.arrows[i].status === "pending") {
+      arrowState.arrows[i].status = "miss";
+      remainingMiss += 1;
+    }
+  }
+  if (remainingMiss > 0) {
+    arrowState.missCount = Math.min(arrowState.missCount + remainingMiss, ENEMY_HEAL_PROBS.length - 1);
+    damagePlayer(remainingMiss);
+    const healProb = ENEMY_HEAL_PROBS[arrowState.missCount];
+    let healed = "";
+    if (Math.random() < healProb) {
+      enemy.hp = enemy.maxHp;
+      healed = " / 敵HP MAX回復!";
+    }
+    arrowState.feedback = `時間切れ！残り${remainingMiss}個MISS (-${remainingMiss}HP)${healed}`;
+    arrowState.feedbackColor = "#ff5a5f";
+    arrowState.feedbackTimer = 1.0;
+  }
+  arrowState.index = arrowState.arrows.length;
+  finishArrowGroup();
+}
+
 function handleEnemy6KeyDown(e) {
-  if (!arrowState.active) return;
+  if (!arrowState.active || arrowState.isFinishing) return;
   const map = {
     ArrowUp: "up", KeyW: "up",
     ArrowDown: "down", KeyS: "down",
@@ -553,7 +667,7 @@ function handleEnemy6KeyDown(e) {
   const pressed = map[e.code];
   if (!pressed) return;
   const cur = arrowState.arrows[arrowState.index];
-  if (!cur) return;
+  if (!cur || cur.status !== "pending") return;
   const expected = OPPOSITE_DIR[cur.dir];
   if (pressed === expected) {
     resolveArrowStep(true, DIR_SYMBOL[pressed]);
@@ -562,7 +676,6 @@ function handleEnemy6KeyDown(e) {
   }
 }
 
-// stage6.js からプレイヤー弾の当たり判定をまとめて呼ぶ
 function handleEnemy6BulletHits(bulletsArr, onEnemyHpChanged) {
   let hitAny = false;
 
@@ -570,7 +683,6 @@ function handleEnemy6BulletHits(bulletsArr, onEnemyHpChanged) {
     const b = bulletsArr[i];
     let consumed = false;
 
-    // 1. 弾幕キューブ弾の破壊
     if (danmakuState.active) {
       for (let j = danmakuState.bullets.length - 1; j >= 0; j--) {
         const db = danmakuState.bullets[j];
@@ -595,7 +707,6 @@ function handleEnemy6BulletHits(bulletsArr, onEnemyHpChanged) {
       }
     }
 
-    // 2. 追尾敵（chaser）との当たり判定
     if (!consumed && chaserState.active) {
       for (let j = chaserState.enemies.length - 1; j >= 0; j--) {
         const ce = chaserState.enemies[j];
@@ -614,7 +725,6 @@ function handleEnemy6BulletHits(bulletsArr, onEnemyHpChanged) {
       }
     }
 
-    // 3. 自己AI敵（enemy4）の弾との相殺判定
     if (!consumed && enemy4State.active) {
       for (let j = enemy4State.bullets.length - 1; j >= 0; j--) {
         const eb = enemy4State.bullets[j];
@@ -632,7 +742,6 @@ function handleEnemy6BulletHits(bulletsArr, onEnemyHpChanged) {
       }
     }
 
-    // 4. 自己AI敵（enemy4）本体との当たり判定
     if (!consumed && enemy4State.active) {
       if (
         b.x + b.r > enemy4State.x &&
@@ -646,7 +755,6 @@ function handleEnemy6BulletHits(bulletsArr, onEnemyHpChanged) {
       }
     }
 
-    // 5. メイン敵本体との当たり判定
     if (!consumed) {
       if (
         b.x + b.r > enemy.x &&
@@ -673,11 +781,15 @@ function handleEnemy6BulletHits(bulletsArr, onEnemyHpChanged) {
 function updateEnemyAttacks(dt) {
   const pRect = { x: player.x, y: player.y, w: player.w, h: player.h };
 
-  if (activeSlots.length < MAX_ACTIVE_SLOTS) {
+  if (!arrowState.active && activeSlots.length < MAX_ACTIVE_SLOTS) {
     slotCooldown -= dt;
     if (slotCooldown <= 0) {
-      const candidates = ATTACK_POOL.filter((t) => t !== lastAttackType && !activeSlots.includes(t));
-      const pool = candidates.length > 0 ? candidates : ATTACK_POOL;
+      const candidates = ATTACK_POOL.filter((t) => {
+        if (t === lastAttackType || activeSlots.includes(t)) return false;
+        if (t === "arrow_p2" && activeSlots.length > 0) return false;
+        return true;
+      });
+      const pool = candidates.length > 0 ? candidates : ATTACK_POOL.filter((t) => activeSlots.length === 0 || t !== "arrow_p2");
       const shuffled = pool.slice().sort(() => Math.random() - 0.5);
       for (const t of shuffled) {
         if (startAttack(t)) break;
@@ -777,12 +889,23 @@ function updateEnemyAttacks(dt) {
     }
   }
 
-  // 4. 矢印除け
+  // 4. 矢印除け（4つまとめ 1.5秒・単独）
   if (arrowState.active) {
     if (arrowState.feedbackTimer > 0) arrowState.feedbackTimer = Math.max(0, arrowState.feedbackTimer - dt);
-    arrowState.timer -= dt;
-    if (arrowState.timer <= 0) {
-      resolveArrowStep(false, "時間切れ");
+    if (arrowState.isFinishing) {
+      arrowState.doneTimer -= dt;
+      if (arrowState.doneTimer <= 0) {
+        arrowState.active = false;
+        arrowState.isFinishing = false;
+        finishSlot("arrow_p2");
+        slotCooldown = 0.65;
+      }
+    } else {
+      arrowState.timer -= dt;
+      if (arrowState.timer <= 0) {
+        arrowState.timer = 0;
+        resolveArrowGroupTimeout();
+      }
     }
   }
 
@@ -834,7 +957,7 @@ function updateEnemyAttacks(dt) {
     }
   }
 
-  // 6. 自己AI敵（30秒で消滅）
+  // 6. 自己AI敵
   if (enemy4State.active) {
     enemy4State.elapsed += dt;
     if (enemy4State.hitCooldown > 0) enemy4State.hitCooldown = Math.max(0, enemy4State.hitCooldown - dt);
@@ -981,19 +1104,25 @@ function updateEnemyAttacks(dt) {
     }
   }
 
-  // 9. 重力壁
+  // 9. 重力壁（中央配置なし・上下接触・一定速度高密度）
   if (gravityState.active) {
     gravityState.elapsed += dt;
     gravityState.spawnTimer -= dt;
     if (gravityState.spawnTimer <= 0) {
-      gravityState.spawnTimer = 1.3;
-      const isJumpWall = Math.random() < 0.35;
-      const w = isJumpWall ? 34 : 44;
-      const h = isJumpWall ? 66 : moveArea.h * 0.56;
-      const y = isJumpWall
-        ? moveArea.y + moveArea.h - h
-        : (Math.random() < 0.5 ? moveArea.y : moveArea.y + moveArea.h - h);
-      gravityState.walls.push({ x: moveArea.x + moveArea.w, y, w, h, vx: -270, hit: false });
+      gravityState.spawnTimer = GRAVITY_WALL_SPAWN_INTERVAL;
+      const wallH = Math.max(20, moveArea.h - player.h);
+      const placeTop = Math.random() < 0.5;
+      const wallY = placeTop ? moveArea.y : moveArea.y + player.h;
+      const speed = GRAVITY_WALL_BASE_SPEED - Math.random() * GRAVITY_WALL_SPEED_JITTER;
+      gravityState.walls.push({
+        x: moveArea.x + moveArea.w,
+        y: wallY,
+        w: GRAVITY_WALL_WIDTH,
+        h: wallH,
+        vx: speed,
+        side: placeTop ? "top" : "bottom",
+        hit: false
+      });
     }
     for (let i = gravityState.walls.length - 1; i >= 0; i--) {
       const wall = gravityState.walls[i];
@@ -1010,6 +1139,8 @@ function updateEnemyAttacks(dt) {
       gravityState.active = false;
       gravityState.walls = [];
       player.gravityMode = false;
+      player.gravityEntryDropPending = false;
+      player.vy = 0;
       finishSlot("gravity");
     }
   }
@@ -1021,6 +1152,8 @@ function updateEnemyAttacks(dt) {
       orangeState.active = false;
       isOrangeMoveArea = false;
       player.watchInvincible = false;
+      player.watchGraceActive = false;
+      player.watchAlertActive = false;
       finishSlot("orange");
     }
   }
@@ -1115,8 +1248,8 @@ function drawEnemyAttacks() {
       const sy = by + 12;
       ctx.fillStyle = a.status === "ok" ? "rgba(46,204,113,0.3)" : a.status === "miss" ? "rgba(255,90,95,0.3)" : "rgba(255,255,255,0.08)";
       ctx.fillRect(sx, sy, 64, 64);
-      ctx.strokeStyle = idx === arrowState.index ? "#ffd166" : "rgba(255,255,255,0.35)";
-      ctx.lineWidth = idx === arrowState.index ? 3 : 1.5;
+      ctx.strokeStyle = !arrowState.isFinishing && idx === arrowState.index ? "#ffd166" : "rgba(255,255,255,0.35)";
+      ctx.lineWidth = !arrowState.isFinishing && idx === arrowState.index ? 3 : 1.5;
       ctx.strokeRect(sx, sy, 64, 64);
       const img = arrowImages[a.dir];
       if (arrowLoaded[a.dir]) drawAspectFit(img, sx + 6, sy + 6, 52, 52, 0);
@@ -1132,7 +1265,7 @@ function drawEnemyAttacks() {
     ctx.fillStyle = ratio > 0.35 ? "#2ecc71" : "#ff5a5f";
     ctx.fillRect(bx + 20, by + 84, (boxW - 40) * ratio, 8);
 
-    if (arrowState.feedbackTimer > 0) {
+    if (arrowState.feedbackTimer > 0 && arrowState.feedback) {
       ctx.fillStyle = arrowState.feedbackColor;
       ctx.font = "bold 18px sans-serif";
       ctx.textAlign = "center";
@@ -1143,29 +1276,45 @@ function drawEnemyAttacks() {
 
   if (diceState.active) {
     const cx = canvas.width / 2;
-    const cy = Math.max(155, moveArea.y * 0.55);
+    const cy = Math.max(175, moveArea.y * 0.56);
+    const glow = "#ff4d6d";
     ctx.save();
     ctx.fillStyle = "rgba(18,14,34,0.92)";
-    ctx.strokeStyle = "#ff4d6d";
+    ctx.strokeStyle = glow;
     ctx.lineWidth = 2.5;
-    ctx.fillRect(cx - 160, cy - 56, 320, 112);
-    ctx.strokeRect(cx - 160, cy - 56, 320, 112);
+    ctx.fillRect(cx - 175, cy - 118, 350, 224);
+    ctx.strokeRect(cx - 175, cy - 118, 350, 224);
+
     ctx.fillStyle = "#ffd166";
     ctx.font = "bold 22px sans-serif";
     ctx.textAlign = "center";
-    ctx.fillText(`TARGET: ${diceState.targets.join(" ✦ ")}`, cx, cy - 20);
-    ctx.fillStyle = diceState.phase === "result" ? diceState.resultColor : "#ffffff";
-    ctx.fillText(
-      diceState.phase === "anim"
-        ? `ROLL: ${diceState.spinVal}`
-        : (diceState.resultText || `ROLL: ${diceState.rolls.join(" , ")}`),
-      cx,
-      cy + 14
-    );
-    if (diceState.resultSubText) {
+    ctx.fillText(`TARGET: ${diceState.targets.join(" ✦ ")}`, cx, cy - 84);
+
+    if (diceState.phase === "reveal") {
+      drawFancyDice(diceState.targets[0], cx - 64, cy - 14, 76, 0, 1, glow);
+      drawFancyDice(diceState.targets[1], cx + 64, cy - 14, 76, 0, 1, glow);
+      ctx.fillStyle = "#e0fbfc";
+      ctx.font = "bold 16px sans-serif";
+      ctx.fillText("運命の数字を提示中...", cx, cy + 52);
+    } else if (diceState.phase === "anim") {
+      const t = Math.min(1, diceState.animElapsed / diceState.animDuration);
+      const arcY = -Math.sin(t * Math.PI) * 32;
+      const rot = t * Math.PI * 4;
+      const scale = 0.92 + Math.sin(t * Math.PI) * 0.18;
+      drawFancyDice(diceState.spinVal, cx - 66, cy - 14 + arcY, 74, rot, scale, glow);
+      drawFancyDice(((diceState.spinVal + 2) % 6) + 1, cx + 66, cy - 14 + arcY, 74, -rot, scale, glow);
+      ctx.fillStyle = "#ffd166";
+      ctx.font = "bold 16px sans-serif";
+      ctx.fillText("サイコロを投げる演出中...", cx, cy + 52);
+    } else {
+      drawFancyDice(diceState.rolls[0], cx - 66, cy - 14, 76, 0, 1, glow);
+      drawFancyDice(diceState.rolls[1], cx + 66, cy - 14, 76, 0, 1, glow);
+      ctx.fillStyle = diceState.resultColor;
+      ctx.font = "bold 20px sans-serif";
+      ctx.fillText(diceState.resultText, cx, cy + 52);
       ctx.fillStyle = "#e9ecef";
       ctx.font = "bold 14px sans-serif";
-      ctx.fillText(diceState.resultSubText, cx, cy + 40);
+      ctx.fillText(diceState.resultSubText, cx, cy + 82);
     }
     ctx.restore();
   }
@@ -1222,7 +1371,12 @@ function drawEnemyAttacks() {
   }
 
   if (gravityState.active) {
-    ctx.fillStyle = "#ff5a5f";
-    for (const w of gravityState.walls) ctx.fillRect(w.x, w.y, w.w, w.h);
+    for (const w of gravityState.walls) {
+      ctx.fillStyle = w.side === "top" ? "#ff5a5f" : "#c77dff";
+      ctx.fillRect(w.x, w.y, w.w, w.h);
+      ctx.strokeStyle = "#ffd166";
+      ctx.lineWidth = 2;
+      ctx.strokeRect(w.x, w.y, w.w, w.h);
+    }
   }
 }

@@ -1,4 +1,4 @@
-// ステージ5：動画＆BGM遷移・第1形態/セリフ24秒/第2形態(HP300)・47秒連打フィナーレ
+// ステージ5：背景動画(ループ)・動画＆BGM遷移・第1形態/セリフ24秒/第2形態(HP300)・連打フィナーレ
 
 const canvas = document.getElementById("gameCanvas");
 const ctx = canvas.getContext("2d");
@@ -10,6 +10,10 @@ const CURRENT_STAGE_ID = 5;
 const SESSION_CLEAR_KEY = "witch_game_session_cleared_stage";
 const LOCAL_BLACK_COUNT_KEY = "witch_game_black_box_count";
 const LOCAL_PERMANENT_KEY = "witch_game_permanent_cleared";
+
+const STAGE5_CLEARED_ONCE_KEY = "witch_game_stage5_cleared_once";
+const STAGE5_FINALE_ATTEMPTS_KEY = "witch_game_stage5_finale_attempts";
+const STAGE5_FINALE_SESSION_SEEN_KEY = "witch_game_stage5_finale_session_seen";
 
 const GEO_FONT = '"Zen Kaku Gothic New", "Jost", "Josefin Sans", "Orbitron", "Hiragino Kaku Gothic ProN", sans-serif';
 let geoFontsLoaded = false;
@@ -31,7 +35,7 @@ function setGeoFont(sizePx, weight = 700) {
 }
 
 // -----------------------------
-// 1. BGM・動画・背景アセット設定
+// 1. BGM・動画・背景動画アセット設定
 // -----------------------------
 const BGM_SRCS = {
   bgm1: "sekai1.mp3",
@@ -48,8 +52,59 @@ const VIDEO_SRCS = {
   ending: "sekai6.mp4"
 };
 
-const BG_PHASE1_SRC = "sekaihitohaikei.png";
-const BG_PHASE2_SRC = "sekaihaikei.png";
+const BG_VIDEO_PHASE1_SRC = "sekaihito.mp4";
+const BG_VIDEO_PHASE2_SRC = "sekai.mp4";
+
+const bgVideo = document.createElement("video");
+bgVideo.loop = true;
+bgVideo.muted = true;
+bgVideo.playsInline = true;
+bgVideo.preload = "auto";
+let isBgVideoReady = false;
+let currentBgVideoSrc = "";
+let bgVideoErrorMessage = "";
+
+bgVideo.addEventListener("loadeddata", () => {
+  isBgVideoReady = true;
+  bgVideoErrorMessage = "";
+});
+
+bgVideo.addEventListener("canplay", () => {
+  isBgVideoReady = true;
+  bgVideoErrorMessage = "";
+});
+
+bgVideo.addEventListener("error", () => {
+  isBgVideoReady = false;
+  const code = bgVideo.error ? bgVideo.error.code : "unknown";
+  bgVideoErrorMessage = `BG動画読込失敗 (code:${code}) : ${currentBgVideoSrc}`;
+  console.error("BG video error:", currentBgVideoSrc, bgVideo.error);
+});
+
+function startBgVideo() {
+  if (!bgVideo.src) return;
+  bgVideo.play().catch(() => {});
+}
+
+function stopBgVideo() {
+  bgVideo.pause();
+}
+
+function setStageBackgroundVideo(phase2) {
+  const target = phase2 ? BG_VIDEO_PHASE2_SRC : BG_VIDEO_PHASE1_SRC;
+  if (currentBgVideoSrc !== target) {
+    currentBgVideoSrc = target;
+    isBgVideoReady = false;
+    bgVideoErrorMessage = "";
+    bgVideo.pause();
+    bgVideo.src = target;
+    bgVideo.currentTime = 0;
+    bgVideo.load();
+    if (!isPaused && !isCleared && !isGameOver && !videoState.playing && !isRedirectingToMenu && !isEndingVideoFinishing) {
+      startBgVideo();
+    }
+  }
+}
 
 const bgmAudio = new Audio();
 bgmAudio.volume = 0.5;
@@ -85,12 +140,23 @@ function stopBgm() {
   currentBgmKey = null;
 }
 
+function canSkipVideoWithEnter() {
+  return (
+    localStorage.getItem(STAGE5_CLEARED_ONCE_KEY) === "true" ||
+    localStorage.getItem(LOCAL_PERMANENT_KEY) === "true" ||
+    (parseInt(localStorage.getItem(LOCAL_BLACK_COUNT_KEY) || "0", 10) || 0) >= 6
+  );
+}
+
 function unlockAudioOnInteraction() {
   if (pendingUserAudioStart && currentBgmKey) {
     playBgm(currentBgmKey, bgmLoopEnabled);
   }
   if (videoEl && videoEl.style.display === "block" && videoEl.paused) {
     videoEl.play().catch(() => {});
+  }
+  if (!isPaused && !isCleared && !isGameOver && !videoState.playing && !isRedirectingToMenu && !isEndingVideoFinishing) {
+    startBgVideo();
   }
 }
 window.addEventListener("pointerdown", unlockAudioOnInteraction);
@@ -106,7 +172,23 @@ function isVideoPlaying() {
   return videoState.playing;
 }
 
+function finishFullscreenVideo(expectedMode = null) {
+  if (!videoState.playing) return;
+  if (expectedMode && videoState.mode !== expectedMode) return;
+  videoEl.onended = null;
+  videoEl.onerror = null;
+  videoEl.pause();
+  videoEl.muted = false;
+  videoEl.style.display = "none";
+  videoState.playing = false;
+  videoState.mode = null;
+  const cb = videoState.onEnded;
+  videoState.onEnded = null;
+  if (typeof cb === "function") cb();
+}
+
 function playFullscreenVideo(mode, onEnded) {
+  stopBgVideo();
   const src = VIDEO_SRCS[mode];
   videoState.playing = true;
   videoState.mode = mode;
@@ -118,37 +200,10 @@ function playFullscreenVideo(mode, onEnded) {
   videoEl.src = src;
   videoEl.currentTime = 0;
 
-  const finish = () => {
-    if (!videoState.playing || videoState.mode !== mode) return;
-    videoEl.onended = null;
-    videoEl.onerror = null;
-    videoEl.muted = false;
-    videoEl.style.display = "none";
-    videoState.playing = false;
-    videoState.mode = null;
-    const cb = videoState.onEnded;
-    videoState.onEnded = null;
-    if (typeof cb === "function") cb();
-  };
-
-  videoEl.onended = finish;
-  videoEl.onerror = finish;
+  videoEl.onended = () => finishFullscreenVideo(mode);
+  videoEl.onerror = () => finishFullscreenVideo(mode);
 
   videoEl.play().catch(() => {});
-}
-
-const bgImg = new Image();
-bgImg.src = BG_PHASE1_SRC;
-let isBgLoaded = false;
-bgImg.onload = () => { isBgLoaded = true; };
-bgImg.onerror = () => { isBgLoaded = false; };
-
-function setStageBackground(phase2) {
-  const target = phase2 ? BG_PHASE2_SRC : BG_PHASE1_SRC;
-  if (!bgImg.src.endsWith(target)) {
-    isBgLoaded = false;
-    bgImg.src = target;
-  }
 }
 
 // -----------------------------
@@ -172,6 +227,7 @@ let isCleared = false;
 let isGameOver = false;
 let clearTimer = 0;
 let isRedirectingToMenu = false;
+let isEndingVideoFinishing = false;
 
 let battlePhase = 1;
 let transitionLock = false;
@@ -179,7 +235,9 @@ let isDialoguePhase = false;
 let dialogueTimer = 0;
 let isOrangeMoveArea = false;
 
-// 白フェードイン管理（秒数と最大時間）
+let firingActiveTimer = 0;
+const FIRING_ACTIVE_HOLD = 0.25;
+
 const WHITE_FADE_DURATION = 1.15;
 let whiteFadeTimer = 0;
 
@@ -187,9 +245,10 @@ function triggerWhiteFadeIn(duration = WHITE_FADE_DURATION) {
   whiteFadeTimer = Math.max(whiteFadeTimer, duration);
 }
 
-const FINALE_TOTAL_DURATION = 47.0;
+const FINALE_TOTAL_DURATION = 5.0;
 const FINALE_ROUND_DURATION = 5.0;
-const FINALE_TARGET_HITS = 40;
+const FINALE_TARGET_HITS_NORMAL = 40;
+const FINALE_TARGET_HITS_FIRST_TRY = 10000;
 const FINALE_KEY_POOL = [
   { code: "KeyZ", label: "Z" },
   { code: "KeyX", label: "X" },
@@ -203,10 +262,11 @@ const FINALE_KEY_POOL = [
 
 const finaleState = {
   active: false,
-  totalTimer: 0,
+  totalTimer: FINALE_TOTAL_DURATION,
   roundIndex: 0,
-  roundTimer: 0,
+  roundTimer: FINALE_ROUND_DURATION,
   hits: 0,
+  targetHits: FINALE_TARGET_HITS_FIRST_TRY,
   pair: [],
   roundActive: false,
   betweenTimer: 0,
@@ -215,7 +275,13 @@ const finaleState = {
 };
 
 function isFinaleActive() {
-  return finaleState.active;
+  return (
+    finaleState.active &&
+    !isCleared &&
+    !isEndingVideoFinishing &&
+    !isRedirectingToMenu &&
+    !videoState.playing
+  );
 }
 
 const moveArea = { x: 0, y: 0, w: 0, h: 0 };
@@ -255,8 +321,6 @@ function drawGoldSparkleBorder(x, y, w, h) {
   const count = 64;
 
   ctx.save();
-
-  // 内側グロー＆二重枠
   const glowPulse = 0.22 + 0.14 * Math.sin(now * 9);
   ctx.strokeStyle = `rgba(255, 223, 70, ${0.75 + 0.25 * Math.sin(now * 12)})`;
   ctx.lineWidth = 4;
@@ -266,7 +330,6 @@ function drawGoldSparkleBorder(x, y, w, h) {
   ctx.lineWidth = 10;
   ctx.strokeRect(x - 5, y - 5, w + 10, h + 10);
 
-  // 高密度スパーク＆4芒星フラッシュ
   for (let i = 0; i < count; i++) {
     const dir = i % 2 === 0 ? 1 : -1;
     const speed = i % 2 === 0 ? 0.14 : 0.09;
@@ -303,7 +366,6 @@ function drawGoldSparkleBorder(x, y, w, h) {
       ctx.fill();
     }
   }
-
   ctx.restore();
 }
 
@@ -372,6 +434,7 @@ function damagePlayer(amount, bypassWatchInvincible = false) {
 }
 
 function recordClearedStage(stageId) {
+  localStorage.setItem(STAGE5_CLEARED_ONCE_KEY, "true");
   if (localStorage.getItem(LOCAL_PERMANENT_KEY) === "true") return;
 
   const prevCleared = parseInt(sessionStorage.getItem(SESSION_CLEAR_KEY) || "0", 10) || 0;
@@ -396,15 +459,22 @@ function triggerGameOver() {
   isGameOver = true;
   isPaused = false;
   finaleState.active = false;
+  finaleState.roundActive = false;
+  stopBgVideo();
   stopBgm();
 }
 
 function triggerStageClear() {
   if (isCleared || isGameOver || isRedirectingToMenu) return;
+  isCleared = true;
+  isEndingVideoFinishing = true;
+  finaleState.active = false;
+  finaleState.roundActive = false;
+  finaleState.betweenTimer = 0;
   isRedirectingToMenu = true;
   clearTimer = 0;
-  finaleState.active = false;
   recordClearedStage(CURRENT_STAGE_ID);
+  stopBgVideo();
   stopBgm();
   window.location.href = "mainmenu.html";
 }
@@ -422,14 +492,15 @@ function startFinaleRound(index) {
   finaleState.hits = 0;
   finaleState.pair = pickTwoRandomKeys();
   finaleState.roundActive = true;
-  finaleState.statusText = `第${index + 1}回：5秒で${FINALE_TARGET_HITS}回以上連打・クリック！`;
+  finaleState.statusText = `5秒で${finaleState.targetHits}回以上連打！（マウス不可）`;
 }
 
 function startFinaleSequence() {
-  if (finaleState.active || transitionLock) return;
+  if (finaleState.active || transitionLock || isEndingVideoFinishing || isCleared) return;
   transitionLock = true;
   enemy.hp = 1;
   isOrangeMoveArea = false;
+  firingActiveTimer = 0;
   player.gravityMode = false;
   player.controlsInverted = false;
   player.invertTimer = 0;
@@ -441,8 +512,17 @@ function startFinaleSequence() {
     resetEnemyAttacks();
   }
 
+  // このセッションで初のフィナーレなら必ず 10000 回
+  const seenInSession = sessionStorage.getItem(STAGE5_FINALE_SESSION_SEEN_KEY) === "true";
+  const targetHits = !seenInSession ? FINALE_TARGET_HITS_FIRST_TRY : FINALE_TARGET_HITS_NORMAL;
+  sessionStorage.setItem(STAGE5_FINALE_SESSION_SEEN_KEY, "true");
+
+  const prevAttempts = parseInt(localStorage.getItem(STAGE5_FINALE_ATTEMPTS_KEY) || "0", 10) || 0;
+  localStorage.setItem(STAGE5_FINALE_ATTEMPTS_KEY, String(prevAttempts + 1));
+
   playBgm("bgm6", true, true);
   finaleState.active = true;
+  finaleState.targetHits = targetHits;
   finaleState.totalTimer = FINALE_TOTAL_DURATION;
   finaleState.blackoutTimer = 0;
   finaleState.betweenTimer = 0;
@@ -454,6 +534,7 @@ function startPhase2Transition() {
   transitionLock = true;
   bullets.length = 0;
   isOrangeMoveArea = false;
+  firingActiveTimer = 0;
   player.gravityMode = false;
   player.controlsInverted = false;
   player.invertTimer = 0;
@@ -467,7 +548,7 @@ function startPhase2Transition() {
 
   playBgm("bgm3", false, true);
   playFullscreenVideo("phase2", () => {
-    setStageBackground(true);
+    setStageBackgroundVideo(true);
     playBgm("bgm4", false, true);
     isDialoguePhase = true;
     dialogueTimer = DIALOGUE_TOTAL_DURATION;
@@ -477,10 +558,13 @@ function startPhase2Transition() {
 }
 
 function resetStage() {
+  sessionStorage.removeItem(STAGE5_FINALE_SESSION_SEEN_KEY);
+
   isPaused = false;
   isCleared = false;
   isGameOver = false;
   isRedirectingToMenu = false;
+  isEndingVideoFinishing = false;
   clearTimer = 0;
   battlePhase = 1;
   transitionLock = false;
@@ -489,11 +573,17 @@ function resetStage() {
   introBannerTimer = TITLE_BANNER_DURATION;
   phase2BannerTimer = 0;
   isOrangeMoveArea = false;
+  firingActiveTimer = 0;
   whiteFadeTimer = 0;
   finaleState.active = false;
+  finaleState.roundActive = false;
+  finaleState.betweenTimer = 0;
+  finaleState.totalTimer = FINALE_TOTAL_DURATION;
+  finaleState.targetHits = FINALE_TARGET_HITS_FIRST_TRY;
 
   bullets.length = 0;
-  setStageBackground(false);
+  currentBgVideoSrc = "";
+  setStageBackgroundVideo(false);
   layoutStage();
 
   if (typeof applyEnemyHpForPhase === "function") {
@@ -511,6 +601,7 @@ function resetStage() {
 
   playBgm("bgm1", false, true);
   playFullscreenVideo("intro", () => {
+    setStageBackgroundVideo(false);
     playBgm("bgm2", true, true);
     introBannerTimer = TITLE_BANNER_DURATION;
     triggerWhiteFadeIn();
@@ -518,6 +609,14 @@ function resetStage() {
 }
 
 document.addEventListener("keydown", (e) => {
+  if (videoState.playing) {
+    if ((e.code === "Enter" || e.code === "NumpadEnter") && canSkipVideoWithEnter()) {
+      e.preventDefault();
+      finishFullscreenVideo();
+    }
+    return;
+  }
+
   if (finaleState.active && finaleState.roundActive) {
     if (finaleState.pair.some((k) => k.code === e.code)) {
       finaleState.hits += 1;
@@ -525,18 +624,21 @@ document.addEventListener("keydown", (e) => {
     return;
   }
 
-  if (e.code === "Escape" && !isCleared && !isGameOver && !videoState.playing) {
+  if (e.code === "Escape" && !isCleared && !isGameOver) {
     isPaused = !isPaused;
+    if (isPaused) stopBgVideo();
+    else startBgVideo();
     return;
   }
 
   if (isGameOver && (e.code === "Enter" || e.code === "NumpadEnter")) {
+    stopBgVideo();
     stopBgm();
     window.location.href = "mainmenu.html";
     return;
   }
 
-  if (!isPaused && !isCleared && !isGameOver && !videoState.playing && !isDialoguePhase) {
+  if (!isPaused && !isCleared && !isGameOver && !isDialoguePhase) {
     if (typeof handleEnemy5KeyDown === "function") {
       handleEnemy5KeyDown(e);
     }
@@ -550,14 +652,17 @@ canvas.addEventListener("mousemove", (e) => {
 });
 
 canvas.addEventListener("mousedown", (e) => {
-  if (e.button !== 0 || isPaused || isCleared || isGameOver || videoState.playing || isDialoguePhase) {
+  if (e.button !== 0 || isPaused || isCleared || isGameOver || videoState.playing || isDialoguePhase || isEndingVideoFinishing) {
     return;
   }
-  if (finaleState.active && finaleState.roundActive) {
-    finaleState.hits += 1;
-    return;
-  }
+  // フィナーレ中はマウスクリック非対応
   if (finaleState.active) return;
+
+  if (typeof player !== "undefined" && player.sealTimer > 0) {
+    return;
+  }
+
+  firingActiveTimer = FIRING_ACTIVE_HOLD;
 
   const pcx = player.x + player.w / 2;
   const pcy = player.y + player.h / 2;
@@ -574,70 +679,51 @@ canvas.addEventListener("mousedown", (e) => {
 window.addEventListener("resize", layoutStage);
 
 function updateFinale(dt) {
+  if (isEndingVideoFinishing || isRedirectingToMenu || isCleared) return;
+
   if (finaleState.blackoutTimer > 0) {
     finaleState.blackoutTimer = Math.max(0, finaleState.blackoutTimer - dt);
   }
 
   finaleState.totalTimer = Math.max(0, finaleState.totalTimer - dt);
+  finaleState.roundTimer = finaleState.totalTimer;
 
-  if (finaleState.roundActive) {
-    finaleState.roundTimer -= dt;
-    if (finaleState.hits >= FINALE_TARGET_HITS) {
-      finaleState.roundActive = false;
-      if (finaleState.roundIndex >= 2) {
-        finaleState.active = false;
-        // BGM6を継続したままエンディング動画を再生
-        playBgm("bgm6", true, false);
-        playFullscreenVideo("ending", () => {
-          triggerStageClear();
-        });
-      } else {
-        finaleState.betweenTimer = 1.0;
-        finaleState.statusText = `第${finaleState.roundIndex + 1}回 成功！`;
-      }
-    } else if (finaleState.roundTimer <= 0) {
-      // 40回未満で失敗 → 白フェードインで第2形態（HP100・BGM5）へ復帰
-      finaleState.roundActive = false;
-      finaleState.active = false;
-      finaleState.blackoutTimer = 0;
-      enemy.maxHp = 100;
-      enemy.hp = 100;
-      battlePhase = 2;
-      transitionLock = false;
-      playBgm("bgm5", true, true);
-      if (typeof resetEnemyAttacks === "function") resetEnemyAttacks();
-      triggerWhiteFadeIn();
-    }
+  if (finaleState.roundActive && finaleState.hits >= finaleState.targetHits) {
+    finaleState.roundActive = false;
+    finaleState.active = false;
+    isEndingVideoFinishing = true;
+    playBgm("bgm6", true, false);
+    playFullscreenVideo("ending", () => {
+      triggerStageClear();
+    });
     return;
   }
 
-  if (finaleState.betweenTimer > 0) {
-    finaleState.betweenTimer -= dt;
-    if (finaleState.betweenTimer <= 0) {
-      startFinaleRound(finaleState.roundIndex + 1);
-    }
+  if (finaleState.totalTimer <= 0) {
+    // 失敗：HP100にして第2形態の戦闘画面へ戻す
+    finaleState.roundActive = false;
+    finaleState.active = false;
+    finaleState.blackoutTimer = 0;
+    enemy.maxHp = 100;
+    enemy.hp = 100;
+    battlePhase = 2;
+    transitionLock = false;
+    setStageBackgroundVideo(true);
+    playBgm("bgm5", true, true);
+    if (typeof resetEnemyAttacks === "function") resetEnemyAttacks();
+    triggerWhiteFadeIn();
   }
 }
 
 function updateStage(dt) {
-  if (introBannerTimer > 0) {
-    introBannerTimer = Math.max(0, introBannerTimer - dt);
-  }
-  if (phase2BannerTimer > 0) {
-    phase2BannerTimer = Math.max(0, phase2BannerTimer - dt);
-  }
-  if (whiteFadeTimer > 0) {
-    whiteFadeTimer = Math.max(0, whiteFadeTimer - dt);
-  }
-  if (finaleState.blackoutTimer > 0) {
-    finaleState.blackoutTimer = Math.max(0, finaleState.blackoutTimer - dt);
-  }
+  if (introBannerTimer > 0) introBannerTimer = Math.max(0, introBannerTimer - dt);
+  if (phase2BannerTimer > 0) phase2BannerTimer = Math.max(0, phase2BannerTimer - dt);
+  if (whiteFadeTimer > 0) whiteFadeTimer = Math.max(0, whiteFadeTimer - dt);
+  if (finaleState.blackoutTimer > 0) finaleState.blackoutTimer = Math.max(0, finaleState.blackoutTimer - dt);
+  if (firingActiveTimer > 0) firingActiveTimer = Math.max(0, firingActiveTimer - dt);
 
-  if (videoState.playing || isPaused || isGameOver || isRedirectingToMenu) return;
-
-  if (isCleared) {
-    return;
-  }
+  if (videoState.playing || isPaused || isGameOver || isRedirectingToMenu || isEndingVideoFinishing) return;
+  if (isCleared) return;
 
   if (finaleState.active) {
     updateFinale(dt);
@@ -723,16 +809,22 @@ function updateStage(dt) {
 }
 
 function drawStage() {
-  if (videoState.playing || isRedirectingToMenu) return;
+  if (videoState.playing || isRedirectingToMenu || isEndingVideoFinishing || isCleared) return;
 
   ctx.fillStyle = "#000000";
   ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-  if (isBgLoaded) {
-    ctx.drawImage(bgImg, 0, 0, canvas.width, canvas.height);
+  if (isBgVideoReady && bgVideo.readyState >= 2) {
+    ctx.drawImage(bgVideo, 0, 0, canvas.width, canvas.height);
   } else {
     ctx.fillStyle = battlePhase === 2 ? "#1e0d24" : "#0b101b";
     ctx.fillRect(0, 0, canvas.width, canvas.height);
+    if (bgVideoErrorMessage) {
+      ctx.fillStyle = "#ff5a5f";
+      ctx.font = "bold 16px sans-serif";
+      ctx.textAlign = "left";
+      ctx.fillText(bgVideoErrorMessage, 24, canvas.height - 28);
+    }
   }
 
   ctx.fillStyle = "rgba(10, 14, 24, 0.55)";
@@ -766,7 +858,6 @@ function drawStage() {
   ctx.lineWidth = 2;
   ctx.strokeRect(barX, barY, barWidth, barHeight);
 
-  // HPバー文字（標準ゴシックで読みやすく）
   ctx.save();
   ctx.font = "bold 13px sans-serif";
   ctx.textAlign = "center";
@@ -786,7 +877,6 @@ function drawStage() {
     ctx.fill();
   }
 
-  // 「監視されている。動いてはいけない。」（moveArea.y - 54）と重ならないよう上段へ配置
   if (!isDialoguePhase && player.invertBannerTimer > 0) {
     const bannerY = isOrangeMoveArea ? Math.max(46, moveArea.y - 104) : Math.max(52, moveArea.y - 54);
     ctx.save();
@@ -818,7 +908,7 @@ function drawStage() {
 }
 
 function drawStageOverlay() {
-  if (videoState.playing || isRedirectingToMenu) return;
+  if (videoState.playing || isRedirectingToMenu || isEndingVideoFinishing || isCleared) return;
 
   if (finaleState.active) {
     ctx.fillStyle = "rgba(0, 0, 0, 0.86)";
@@ -847,10 +937,10 @@ function drawStageOverlay() {
 
       ctx.fillStyle = "#2ecc71";
       setGeoFont(32, 700);
-      ctx.fillText(`${finaleState.hits} / ${FINALE_TARGET_HITS} 回`, canvas.width / 2, 390);
+      ctx.fillText(`${finaleState.hits} / ${finaleState.targetHits} 回`, canvas.width / 2, 390);
       ctx.fillStyle = "#ff5a5f";
       setGeoFont(22, 700);
-      ctx.fillText(`ラウンド残り: ${finaleState.roundTimer.toFixed(1)}s`, canvas.width / 2, 435);
+      ctx.fillText(`残り時間: ${finaleState.roundTimer.toFixed(1)}s`, canvas.width / 2, 435);
     }
     return;
   }
@@ -877,7 +967,7 @@ function drawStageOverlay() {
     ctx.fillStyle = "#ff5a5f";
     setGeoFont(42, 700);
     ctx.textAlign = "center";
-    ctx.fillText("あなたはおのれに敗北した。", canvas.width / 2, canvas.height / 2 - 16);
+    ctx.fillText("あなたはせかいに敗北した。", canvas.width / 2, canvas.height / 2 - 16);
     ctx.fillStyle = "#ffffff";
     setGeoFont(20, 700);
     ctx.fillText("Enter でメインメニューへ", canvas.width / 2, canvas.height / 2 + 28);
@@ -917,7 +1007,6 @@ function drawStageOverlay() {
     ctx.restore();
   }
 
-  // 白画面からのフェードイン（最前面に描画）
   if (whiteFadeTimer > 0) {
     const alpha = Math.max(0, Math.min(1, whiteFadeTimer / WHITE_FADE_DURATION));
     ctx.save();

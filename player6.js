@@ -1,7 +1,11 @@
-// プレイヤー：自由移動・操作反転・封印・重力モード・監視無敵・砲身描画
+// プレイヤー：自由移動・操作反転・封印・重力モード（開始時強制落下＋高速反転）・監視警告エフェクト・砲身描画
 
 const MOVE_SPEED = 260;
 const MAX_HP = 10;
+const GRAVITY_ACCEL = 9000;
+const GRAVITY_MAX_SPEED = 3000;
+const GRAVITY_FLIP_BOOST = 1200;
+const GRAVITY_ENTRY_DROP_SPEED = 640;
 
 const player = {
   x: 80,
@@ -21,11 +25,25 @@ const player = {
   invertBannerTimer: 0,
   gravityMode: false,
   gravityDir: 1,
+  gravityEntryDropPending: false,
   onGround: false,
   continuousMoveTime: 0,
   isMovingNow: false,
-  watchInvincible: false
+  watchInvincible: false,
+  watchGraceActive: false,
+  watchAlertActive: false
 };
+
+let prevGravityMode = false;
+
+function triggerGravityEntryDrop() {
+  player.gravityMode = true;
+  player.gravityDir = 1;
+  player.vy = GRAVITY_ENTRY_DROP_SPEED;
+  player.onGround = false;
+  player.gravityEntryDropPending = false;
+  prevGravityMode = true;
+}
 
 function resetPlayer() {
   player.x = 80;
@@ -41,10 +59,17 @@ function resetPlayer() {
   player.invertBannerTimer = 0;
   player.gravityMode = false;
   player.gravityDir = 1;
+  player.gravityEntryDropPending = false;
   player.onGround = false;
   player.continuousMoveTime = 0;
   player.isMovingNow = false;
   player.watchInvincible = false;
+  player.watchGraceActive = false;
+  player.watchAlertActive = false;
+  prevGravityMode = false;
+  if (typeof firingActiveTimer !== "undefined") {
+    firingActiveTimer = 0;
+  }
 }
 
 const playerImg = new Image();
@@ -71,6 +96,9 @@ function updatePlayer(dt) {
   if (typeof isGameOver !== "undefined" && isGameOver) return;
   if (typeof isCleared !== "undefined" && isCleared) return;
 
+  if (typeof firingActiveTimer !== "undefined" && firingActiveTimer > 0) {
+    firingActiveTimer = Math.max(0, firingActiveTimer - dt);
+  }
   if (player.sealTimer > 0) player.sealTimer = Math.max(0, player.sealTimer - dt);
   if (player.hitTimer > 0) player.hitTimer = Math.max(0, player.hitTimer - dt);
   if (player.invertBannerTimer > 0) player.invertBannerTimer = Math.max(0, player.invertBannerTimer - dt);
@@ -93,28 +121,39 @@ function updatePlayer(dt) {
     [up, down] = [down, up];
   }
 
+  if (player.gravityMode && !prevGravityMode) {
+    player.gravityEntryDropPending = true;
+  }
+  prevGravityMode = player.gravityMode;
+
   const canMove = player.sealTimer <= 0;
 
   if (!canMove) {
     player.vx = 0;
     player.vy = 0;
   } else if (player.gravityMode) {
+    if (player.gravityEntryDropPending) {
+      player.gravityDir = 1;
+      player.vy = GRAVITY_ENTRY_DROP_SPEED;
+      player.onGround = false;
+      player.gravityEntryDropPending = false;
+    }
+
     if (up && player.gravityDir !== -1) {
       player.gravityDir = -1;
-      player.vy = 0;
+      player.vy = -GRAVITY_FLIP_BOOST;
       player.onGround = false;
     } else if (down && player.gravityDir !== 1) {
       player.gravityDir = 1;
-      player.vy = 0;
+      player.vy = GRAVITY_FLIP_BOOST;
       player.onGround = false;
     }
 
     player.vx = (right ? MOVE_SPEED : 0) - (left ? MOVE_SPEED : 0);
-    if (!player.onGround) {
-      player.vy = Math.max(-520, Math.min(520, player.vy + player.gravityDir * 950 * dt));
-    } else {
-      player.vy = 0;
-    }
+    player.vy = Math.max(
+      -GRAVITY_MAX_SPEED,
+      Math.min(GRAVITY_MAX_SPEED, player.vy + player.gravityDir * GRAVITY_ACCEL * dt)
+    );
   } else {
     player.vx = (right ? MOVE_SPEED : 0) - (left ? MOVE_SPEED : 0);
     player.vy = (down ? MOVE_SPEED : 0) - (up ? MOVE_SPEED : 0);
@@ -139,13 +178,17 @@ function updatePlayer(dt) {
     }
   }
 
-  const isMovingNow = canMove && (Math.abs(player.vx) > 5 || Math.abs(player.vy) > 5);
+  const isFiringNow = typeof firingActiveTimer !== "undefined" && firingActiveTimer > 0;
+  const isMovingNow = (canMove && (Math.abs(player.vx) > 5 || Math.abs(player.vy) > 5)) || isFiringNow;
   player.isMovingNow = isMovingNow;
 
   const isOrangeActive = typeof isOrangeMoveArea !== "undefined" && isOrangeMoveArea;
-  player.watchInvincible = isOrangeActive && !isMovingNow;
+  const isGraceActive = isOrangeActive && typeof orangeState !== "undefined" && (orangeState.graceTimer || 0) > 0;
+  player.watchGraceActive = isGraceActive;
+  player.watchAlertActive = isOrangeActive && !isGraceActive && isMovingNow;
+  player.watchInvincible = isOrangeActive && !isGraceActive && !isMovingNow;
 
-  if (isOrangeActive && isMovingNow) {
+  if (isOrangeActive && !isGraceActive && isMovingNow) {
     player.continuousMoveTime += dt;
     if (player.continuousMoveTime >= 1.0) {
       const stacks = Math.floor(player.continuousMoveTime);
@@ -170,13 +213,33 @@ function updatePlayer(dt) {
 function drawPlayer() {
   if (typeof isStage6EndingSequence === "function" && isStage6EndingSequence()) return;
 
+  if (player.watchAlertActive) {
+    const cx = player.x + player.w / 2;
+    const cy = player.y + player.h / 2;
+    const pulse = 0.65 + 0.35 * Math.sin(performance.now() * 0.018);
+
+    ctx.save();
+    const grad = ctx.createRadialGradient(cx, cy, 8, cx, cy, 38);
+    grad.addColorStop(0, `rgba(255, 45, 75, ${0.42 * pulse})`);
+    grad.addColorStop(1, "rgba(255, 45, 75, 0)");
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(cx, cy, 38, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.strokeStyle = `rgba(255, 60, 85, ${0.92 * pulse})`;
+    ctx.lineWidth = 3;
+    ctx.strokeRect(player.x - 6, player.y - 6, player.w + 12, player.h + 12);
+    ctx.restore();
+  }
+
   if (player.hitTimer > 0 || player.watchInvincible) {
     ctx.globalAlpha = 0.55;
   }
 
   ctx.save();
   ctx.translate(player.x + player.w / 2, player.y + player.h / 2);
-  ctx.scale(player.facing, 1);
+  ctx.scale(player.facing, player.gravityMode ? player.gravityDir : 1);
   if (playerImg.complete && playerImg.naturalWidth > 0) {
     ctx.drawImage(playerImg, -player.w / 2, -player.h / 2, player.w, player.h);
   } else {

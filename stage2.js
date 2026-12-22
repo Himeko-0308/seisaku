@@ -1,4 +1,4 @@
-// ステージ：黒背景・背景画像・HPバー・敵・移動範囲・BGM・ポーズ画面・クリア・ゲームオーバー遷移
+// ステージ：黒背景・背景動画（ループ再生）・HPバー・敵・移動範囲・BGM・ポーズ画面・クリア・ゲームオーバー遷移
 
 const canvas = document.getElementById("gameCanvas");
 const ctx = canvas.getContext("2d");
@@ -37,12 +37,35 @@ window.addEventListener("pointerdown", startBattleBgm, { once: true });
 window.addEventListener("keydown", startBattleBgm, { once: true });
 
 // -----------------------------
-// 2. 画像設定（必要に応じてパスを指定）
+// 2. 背景動画設定（ループ再生）
 // -----------------------------
-const bgImg = new Image();
- bgImg.src = "gireihaikei.png";
-let isBgLoaded = false;
-bgImg.onload = () => { isBgLoaded = true; };
+const BG_VIDEO_SRC = "girei.mp4"; // 実際の動画ファイル名に変更してください
+
+const bgVideo = document.createElement("video");
+bgVideo.src = BG_VIDEO_SRC;
+bgVideo.loop = true;
+bgVideo.muted = true;      // 自動再生を許可させるためミュート
+bgVideo.playsInline = true;
+bgVideo.preload = "auto";
+
+let isBgVideoReady = false;
+bgVideo.addEventListener("canplay", () => {
+  isBgVideoReady = true;
+});
+
+function startBgVideo() {
+  bgVideo.play().catch(() => {
+    // ブラウザの自動再生制限時は初回操作で再生
+  });
+}
+
+function stopBgVideo() {
+  bgVideo.pause();
+}
+
+startBgVideo();
+window.addEventListener("pointerdown", startBgVideo, { once: true });
+window.addEventListener("keydown", startBgVideo, { once: true });
 
 // -----------------------------
 // 3. ステージ状態・敵・移動範囲・開始演出
@@ -107,6 +130,8 @@ function resetStage() {
   enemy.hp = enemy.maxHp;
   layoutStage();
 
+  startBgVideo();
+
   if (typeof resetEnemyAttacks === "function") {
     resetEnemyAttacks();
   }
@@ -153,6 +178,7 @@ function triggerStageClear() {
   isCleared = true;
   clearTimer = 1.2; // 1.2秒後に mainmenu.html へ移動
   stopBattleBgm();
+  stopBgVideo();
 
   recordClearedStage(CURRENT_STAGE_ID);
 }
@@ -162,16 +188,23 @@ function triggerGameOver() {
   if (isGameOver || isCleared) return;
   isGameOver = true;
   isPaused = false;
+  stopBgVideo();
 }
 
 // キー入力（Escでポーズ切り替え、ゲームオーバー中にEnterでmainmenu.htmlへ戻る）
 document.addEventListener("keydown", (e) => {
   if (e.code === "Escape" && !isCleared && !isGameOver) {
     isPaused = !isPaused;
+    if (isPaused) {
+      stopBgVideo();
+    } else {
+      startBgVideo();
+    }
   }
 
   if (isGameOver && (e.code === "Enter" || e.code === "NumpadEnter")) {
     stopBattleBgm();
+    stopBgVideo();
     window.location.href = "mainmenu.html";
   }
 });
@@ -213,6 +246,7 @@ function updateStage(dt) {
     clearTimer -= dt;
     if (clearTimer <= 0) {
       stopBattleBgm();
+      stopBgVideo();
       window.location.href = "mainmenu.html";
     }
     return;
@@ -310,15 +344,15 @@ function drawStage() {
   ctx.fillStyle = "#000000";
   ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-  // 背景画像（キャンバス全体に表示）
-  if (isBgLoaded) {
-    ctx.drawImage(bgImg, 0, 0, canvas.width, canvas.height);
+  // 背景動画（キャンバス全体に表示）
+  if (isBgVideoReady && bgVideo.readyState >= 2) {
+    ctx.drawImage(bgVideo, 0, 0, canvas.width, canvas.height);
   } else {
     ctx.fillStyle = "rgba(255, 255, 255, 0.08)";
     ctx.font = "bold 28px sans-serif";
     ctx.textAlign = "left";
     ctx.textBaseline = "top";
-    ctx.fillText("背景画像", 36, 70);
+    ctx.fillText("背景動画読み込み中...", 36, 70);
   }
 
   // プレイヤー移動範囲（青い枠）

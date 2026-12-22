@@ -1,11 +1,13 @@
 // ステージ5 敵攻撃パターン（敵本体画像は背景一体化のため描画しない）
 // 第1形態: 1.封印攻撃 / 2.弾幕攻撃(中央1個) / 3.操作反転（20秒継続・重複なし）
-// 第2形態: 上記3種（弾幕攻撃は三角形3個＋個別タイミングで強化）＋ 4.重力壁 / 5.移動切り替え（監視・オレンジ枠・他攻撃と並行）
+// 第2形態: 上記3種（弾幕攻撃は5個＋個別タイミングで強化）＋ 4.重力壁（一定速度・高密度・上下反転回避） / 5.移動切り替え
 
 const ENEMY_HP_CONFIG = {
-  phase1: 1,
-  phase2: 3
+  phase1: 100,
+  phase2: 300
 };
+
+const GRAVITY_WALL_SPEED = -560;
 
 const NOTICE_FONT = '"Zen Kaku Gothic New", "Jost", "Josefin Sans", "Orbitron", "Hiragino Kaku Gothic ProN", sans-serif';
 let noticeFontsReady = false;
@@ -47,7 +49,7 @@ const sealState = {
   trackDuration: 4.0,
   lockDuration: 1.0,
   angle: 0,
-  radius: 120,
+  radius: 150,
   anchorX: 0,
   anchorY: 0
 };
@@ -74,7 +76,9 @@ const gravityWallState = {
 const orangeState = {
   active: false,
   timer: 0,
-  duration: 8.0
+  duration: 8.0,
+  graceTimer: 0,
+  graceDuration: 1.0
 };
 
 function isPlayerInvincibleForSeal() {
@@ -91,8 +95,11 @@ function resetEnemyAttacks() {
   gravityWallState.active = false;
   gravityWallState.walls.length = 0;
   orangeState.active = false;
+  orangeState.graceTimer = 0;
   isOrangeMoveArea = false;
   player.gravityMode = false;
+  player.watchGraceActive = false;
+  player.watchAlertActive = false;
 }
 
 function handleEnemy5KeyDown(_e) {}
@@ -138,11 +145,13 @@ function drawWireCube(cx, cy, size, rotX, rotY, color = "#ffd166", lineWidth = 2
   const projected = verts.map(([x, y, z]) => {
     const x1 = x * cosY - z * sinY;
     const z1 = x * sinY + z * cosY;
-    const y2 = y * cosX - z1 * sinX;
-    const z2 = y * sinX + z1 * cosX;
+    const y2 = y * cosX - z1 * sxRSafe(sinX);
+    const z2 = y * sxRSafe(sinX) + z1 * cosX;
     const fov = 260 / (260 + z2);
     return [cx + x1 * fov, cy + y2 * fov];
   });
+
+  function sxRSafe(v) { return v; }
 
   ctx.save();
   ctx.strokeStyle = color;
@@ -159,14 +168,16 @@ function drawWireCube(cx, cy, size, rotX, rotY, color = "#ffd166", lineWidth = 2
 function setupDanmakuEmitters() {
   danmakuState.emitters.length = 0;
   if (battlePhase === 2) {
-    const spreadX = Math.min(220, moveArea.w * 0.24);
+    const spreadX = Math.min(260, moveArea.w * 0.30);
     const spreadY = Math.min(95, moveArea.h * 0.25);
     danmakuState.emitters.push(
-      { ox: 0,        oy: -spreadY,       size: 100, spawnTimer: 0.20, interval: 0.65, angleOffset: 0.0 },
-      { ox: -spreadX, oy: spreadY * 0.75, size: 100, spawnTimer: 0.55, interval: 0.80, angleOffset: 1.1 },
-      { ox: spreadX,  oy: spreadY * 0.75, size: 100, spawnTimer: 0.90, interval: 0.72, angleOffset: 2.3 }
+      { ox: -spreadX * 0.65, oy: -spreadY,       size: 92, spawnTimer: 0.15, interval: 0.60, angleOffset: 0.0 },
+      { ox:  spreadX * 0.65, oy: -spreadY,       size: 92, spawnTimer: 0.35, interval: 0.68, angleOffset: 0.8 },
+      { ox: 0,               oy: 0,              size: 96, spawnTimer: 0.55, interval: 0.62, angleOffset: 1.6 },
+      { ox: -spreadX,        oy: spreadY * 0.78, size: 92, spawnTimer: 0.75, interval: 0.72, angleOffset: 2.4 },
+      { ox:  spreadX,        oy: spreadY * 0.78, size: 92, spawnTimer: 0.95, interval: 0.66, angleOffset: 3.2 }
     );
-    danmakuState.maxDestroy = 8;
+    danmakuState.maxDestroy = 12;
   } else {
     danmakuState.emitters.push(
       { ox: 0, oy: 0, size: 130, spawnTimer: 0.25, interval: 0.85, angleOffset: 0.0 }
@@ -214,13 +225,20 @@ function pickAndStartSubAttack() {
   } else if (chosen === "gravity") {
     gravityWallState.active = true;
     gravityWallState.elapsed = 0;
-    gravityWallState.spawnTimer = 0.4;
+    gravityWallState.spawnTimer = 0.1;
     gravityWallState.walls.length = 0;
-    player.gravityMode = true;
-    player.gravityDir = 1;
+    if (typeof triggerGravityEntryDrop === "function") {
+      triggerGravityEntryDrop();
+    } else {
+      player.gravityMode = true;
+      player.gravityDir = 1;
+      player.vy = 0;
+      player.onGround = false;
+    }
   } else if (chosen === "orange") {
     orangeState.active = true;
     orangeState.timer = orangeState.duration;
+    orangeState.graceTimer = orangeState.graceDuration;
     isOrangeMoveArea = true;
   }
 }
@@ -243,10 +261,16 @@ function updateEnemyAttacks(dt) {
 
   if (orangeState.active) {
     orangeState.timer -= dt;
+    if (orangeState.graceTimer > 0) {
+      orangeState.graceTimer = Math.max(0, orangeState.graceTimer - dt);
+    }
     if (orangeState.timer <= 0) {
       orangeState.active = false;
+      orangeState.graceTimer = 0;
       isOrangeMoveArea = false;
       player.watchInvincible = false;
+      player.watchGraceActive = false;
+      player.watchAlertActive = false;
     }
   }
 
@@ -291,7 +315,7 @@ function updateEnemyAttacks(dt) {
         const ex = baseX + em.ox;
         const ey = baseY + em.oy;
         const ang = Math.random() * Math.PI * 2;
-        const spd = 190 + Math.random() * 90;
+        const spd = 210 + Math.random() * 100;
 
         danmakuState.bullets.push({
           x: ex - 13,
@@ -339,20 +363,19 @@ function updateEnemyAttacks(dt) {
     gravityWallState.spawnTimer -= dt;
 
     if (gravityWallState.spawnTimer <= 0) {
-      gravityWallState.spawnTimer = 1.35;
-      const isJumpWall = Math.random() < 0.35;
-      const wallW = isJumpWall ? 34 : 44;
-      const wallH = isJumpWall ? 66 : moveArea.h * 0.56;
-      const wallY = isJumpWall
-        ? moveArea.y + moveArea.h - wallH
-        : (Math.random() < 0.5 ? moveArea.y : moveArea.y + moveArea.h - wallH);
+      gravityWallState.spawnTimer = 0.52;
+      const wallW = 54;
+      const wallH = Math.max(20, moveArea.h - player.h);
+      const placeTop = Math.random() < 0.5;
+      const wallY = placeTop ? moveArea.y : moveArea.y + player.h;
 
       gravityWallState.walls.push({
         x: moveArea.x + moveArea.w,
         y: wallY,
         w: wallW,
         h: wallH,
-        vx: -260,
+        vx: GRAVITY_WALL_SPEED,
+        side: placeTop ? "top" : "bottom",
         hit: false
       });
     }
@@ -378,6 +401,7 @@ function updateEnemyAttacks(dt) {
       gravityWallState.active = false;
       gravityWallState.walls.length = 0;
       player.gravityMode = false;
+      player.vy = 0;
     }
   }
 }
@@ -415,7 +439,6 @@ function drawEnemyAttacks() {
       ctx.restore();
     }
 
-    // 「改竄により」と同じスタイルの背景帯＋枠線付きで描画
     const watchBannerH = 42;
     const watchBannerY = Math.max(52, moveArea.y - 54);
     ctx.save();
@@ -429,7 +452,10 @@ function drawEnemyAttacks() {
     ctx.font = `${noticeFontsReady ? 900 : 700} 21px ${NOTICE_FONT}`;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.fillText("監視されている。動いてはいけない。", moveArea.x + moveArea.w / 2, watchBannerY + watchBannerH / 2);
+    const noticeText = orangeState.graceTimer > 0
+      ? `監視されている。動いてはいけない。（猶予 ${orangeState.graceTimer.toFixed(1)}s）`
+      : "監視されている。動いてはいけない。";
+    ctx.fillText(noticeText, moveArea.x + moveArea.w / 2, watchBannerY + watchBannerH / 2);
     ctx.restore();
   }
 
@@ -480,9 +506,12 @@ function drawEnemyAttacks() {
   }
 
   if (gravityWallState.active) {
-    ctx.fillStyle = "#ff5a5f";
     for (const w of gravityWallState.walls) {
+      ctx.fillStyle = w.side === "top" ? "#ff5a5f" : "#c77dff";
       ctx.fillRect(w.x, w.y, w.w, w.h);
+      ctx.strokeStyle = "#ffd166";
+      ctx.lineWidth = 2;
+      ctx.strokeRect(w.x, w.y, w.w, w.h);
     }
   }
 }
